@@ -43,10 +43,16 @@ class ChildMailboxPaneController(
     private val binding: ViewMailboxPaneBinding,
     private val api: ApiClient,
     private val sound: NativeSoundEngine,
+    private val allowTwoColumns: Boolean = true,
     private val onChanged: () -> Unit = {},
     private val onUnreadCount: (Int) -> Unit = {},
     private val onSummaryChanged: (letters: List<LetterItem>, unreadInboxCount: Int) -> Unit = { _, _ -> }
 ) {
+    companion object {
+        internal fun resolveColumnCount(isDesktopSplit: Boolean, allowTwoColumns: Boolean): Int {
+            return if (allowTwoColumns && isDesktopSplit) 2 else 1
+        }
+    }
     private var cachedLetters: List<LetterItem> = emptyList()
     private var currentFolder: MailFolder = MailFolder.ALL
     private var unreadInboxCount: Int = 0
@@ -157,7 +163,7 @@ class ChildMailboxPaneController(
             return
         }
 
-        val cols = if (ResponsiveUi.metrics(activity).isDesktopSplit) 2 else 1
+        val cols = resolveColumnCount(ResponsiveUi.metrics(activity).isDesktopSplit, allowTwoColumns)
         val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
         for (rowItems in list.chunked(cols)) {
             val row = if (cols > 1) {
@@ -174,7 +180,7 @@ class ChildMailboxPaneController(
                 val item = rowItems.getOrNull(idx)
                 if (item == null) {
                     row?.addView(View(activity).apply {
-                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, 0, 1f).apply {
                             if (idx > 0) marginStart = dp(12)
                         }
                     })
@@ -202,7 +208,8 @@ class ChildMailboxPaneController(
                         )
                     }
                     layoutParams = if (cols > 1) {
-                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                        // 在 ScrollView (UNSPECIFIED) + WRAP_CONTENT 横行内切勿使用 MATCH_PARENT，否则行高会坍塌导致信件不可见
+                        LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                             if (idx > 0) marginStart = dp(12)
                         }
                     } else {

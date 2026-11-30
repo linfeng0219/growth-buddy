@@ -41,4 +41,11 @@ class ResponsiveUiTest {
         assertTrue(m.isDesktopSplit)
         assertEquals(4, ResponsiveUi.columnsForWidth(m.widthDp))
     }
+
+    @Test
+    fun mailboxColumnsStaySingleInSplitPaneAndTwoInFullscreen() {
+        assertEquals(1, ChildMailboxPaneController.resolveColumnCount(isDesktopSplit = true, allowTwoColumns = false))
+        assertEquals(2, ChildMailboxPaneController.resolveColumnCount(isDesktopSplit = true, allowTwoColumns = true))
+        assertEquals(1, ChildMailboxPaneController.resolveColumnCount(isDesktopSplit = false, allowTwoColumns = true))
+    }
 }

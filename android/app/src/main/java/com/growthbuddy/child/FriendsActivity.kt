@@ -138,6 +138,7 @@ class FriendsActivity : AppCompatActivity() {
             binding = binding.friendsMailPane,
             api = api,
             sound = sound,
+            allowTwoColumns = false,
             onChanged = {
                 hasChangedState = true
                 setResult(RESULT_OK)
