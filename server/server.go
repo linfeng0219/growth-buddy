@@ -1738,7 +1738,7 @@ func (a *AppServer) handleParentAI(w http.ResponseWriter, r *http.Request, auth 
 			}
 		}
 		if topic == "" && count >= 2 {
-			a.launchQuizPrefetch(scopeKey, age, diff, count)
+			a.launchQuizPrefetch(scopeKey, age, diff, count, cfg)
 		}
 		writeJSON(w, 200, map[string]any{
 			"questions":  qs,
@@ -1753,12 +1753,8 @@ func (a *AppServer) handleParentAI(w http.ResponseWriter, r *http.Request, auth 
 }
 
 // launchQuizPrefetch 异步预生成下一批 AI 题库缓存，让下一次点击直接秒出。
-func (a *AppServer) launchQuizPrefetch(scopeKey string, age int, diff string, count int) {
-	if a.gemini == nil || a.store == nil || count < 2 {
-		return
-	}
-	cfg, err := a.store.GetAISettings()
-	if err != nil || !IsGeminiReady(cfg) {
+func (a *AppServer) launchQuizPrefetch(scopeKey string, age int, diff string, count int, cfg AISettings) {
+	if a.gemini == nil || count < 2 || !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
 		return
 	}
 	a.aiBgWg.Add(1)
