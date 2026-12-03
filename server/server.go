@@ -1385,7 +1385,7 @@ func localFallbackPetTalk(st *ChildStateDTO) string {
 	}
 	lvIdx := 0
 	if st != nil {
-		lvIdx = st.Child.Level
+		lvIdx = LevelForXP(st.Child.XP)
 	}
 	if lvIdx >= 0 && lvIdx < len(Levels) {
 		return Levels[lvIdx].Talk
@@ -1419,16 +1419,21 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 			})
 			return
 		}
+		activeCompID := ""
+		if st.Child.ActiveCompanion != nil {
+			activeCompID = *st.Child.ActiveCompanion
+		}
 		speciesName := "小宠物"
 		for _, sp := range st.Catalog {
-			if sp.ID == st.Child.ActiveCompanion {
+			if sp.ID == activeCompID {
 				speciesName = sp.Name
 				break
 			}
 		}
+		lvIdx := LevelForXP(st.Child.XP)
 		lvName := "成长中"
-		if st.Child.Level >= 0 && st.Child.Level < len(Levels) {
-			lvName = Levels[st.Child.Level].Name
+		if lvIdx >= 0 && lvIdx < len(Levels) {
+			lvName = Levels[lvIdx].Name
 		}
 		reply, aiErr := a.gemini.GeneratePetReply(
 			r.Context(),

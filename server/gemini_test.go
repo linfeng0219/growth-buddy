@@ -122,15 +122,16 @@ func TestGeminiAdminConfigMaskingAuthAndTestEndpoint(t *testing.T) {
 		}
 		var body map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		reqModel, _ := body["model"].(string)
 		mu.Lock()
 		capturedKey = r.Header.Get("x-goog-api-key")
-		capturedModel, _ = body["model"].(string)
+		capturedModel = reqModel
 		capturedStoreVal = body["store"]
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"id":     "int_test_1",
-			"model":  capturedModel,
+			"model":  reqModel,
 			"status": "completed",
 			"steps": []map[string]any{
 				{
