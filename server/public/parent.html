@@ -528,7 +528,7 @@
         </div>
         <div id="aiSummaryCard" style="display:none;background:#f7fbf8;border:1px solid #c6e0cf;border-radius:14px;padding:12px 14px;margin-bottom:10px">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
-            <strong style="font-size:13.5px;color:var(--accent)" id="aiSummaryTitle">✨ Gemini 成长洞察</strong>
+            <strong style="font-size:13.5px;color:var(--accent)" id="aiSummaryTitle">✨ AI 成长洞察</strong>
             <button type="button" class="sm" id="btnCloseAiSummary">收起</button>
           </div>
           <div id="aiSummaryBody" style="font-size:13px;line-height:1.7;color:var(--ink);white-space:pre-wrap"></div>
@@ -967,7 +967,7 @@
     </div>
     <div id="ppAiWrap" style="display:none;text-align:left;background:#f7fbf8;border:1px solid #cce3d4;border-radius:12px;padding:10px 12px;margin-bottom:10px">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px">
-        <strong style="font-size:12.5px;color:var(--accent)">🤖 Gemini 打卡照片初审</strong>
+        <strong style="font-size:12.5px;color:var(--accent)">🤖 AI 打卡照片初审</strong>
         <button type="button" class="sm amber" id="btnPpAiReview" style="white-space:nowrap">✨ AI 点评照片</button>
       </div>
       <div id="ppAiBox" style="font-size:12.5px;line-height:1.6;color:var(--ink)">点击右上角让 AI 自动识别打卡亮点并生成暖心评语。</div>
@@ -1912,7 +1912,7 @@
     var card=$id("aiSummaryCard"), bodyEl=$id("aiSummaryBody"), actEl=$id("aiSummaryActions");
     card.style.display="block";
     actEl.style.display="none";
-    $id("aiSummaryTitle").textContent="✨ Gemini 成长总结";
+    $id("aiSummaryTitle").textContent="✨ AI 智能成长总结";
     bodyEl.textContent="正在结合当前筛选时段的打卡记录生成专属总结与鼓励建议，请稍候...";
     try{
       var cid=$id("logChildFilter").value, per=$id("logPeriodFilter").value||"day";
@@ -2550,11 +2550,11 @@
       var diff=$id("qFilterDiff").value||"normal";
       var res=await api("/api/parent/ai/quiz-generate",{method:"POST",body:JSON.stringify({age:age,difficulty:diff,count:3})});
       var list=res.questions||[];
-      $id("qMsg").textContent="✨ Gemini 已按 "+age+" 岁 · "+quizDiffLabel(diff)+" 生成 "+list.length+" 道新题（"+(res.model||"Gemini")+"）";
+      $id("qMsg").textContent="✨ AI 已按 "+age+" 岁 · "+quizDiffLabel(diff)+" 生成 "+list.length+" 道新题（"+(res.model||"AI")+"）";
       $id("questionList").innerHTML=list.map(function(q){
         return '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px dashed #e5dfd3;gap:8px">'
           +'<div style="font-size:13px"><b>['+GBArt.esc(q.category)+']</b> '+GBArt.esc(q.question)+' <span style="color:#2f6b4f;font-size:12px">（答案：'+GBArt.esc((q.options&&q.options[q.answer_idx])||"")+'）</span></div>'
-          +'<span style="font-size:11px;color:#b8621b;background:#fff4e5;padding:2px 7px;border-radius:999px;white-space:nowrap">✨ Gemini</span></div>';
+          +'<span style="font-size:11px;color:#b8621b;background:#fff4e5;padding:2px 7px;border-radius:999px;white-space:nowrap">✨ AI 出题</span></div>';
       }).join("");
     }catch(e){
       note("qMsg",e.message,true);
@@ -2953,7 +2953,7 @@
       });
       if(res.title) $id("mailTitle").value=res.title;
       if(res.content) $id("mailContent").value=res.content;
-      note("mailMsg","✨ 已用 Gemini 完成"+($id("mailContent").value.trim()?"润色/撰写":"创作")+"（可微调后投递）");
+      note("mailMsg","✨ 已用 AI 完成"+($id("mailContent").value.trim()?"润色/撰写":"创作")+"（可微调后投递）");
     }catch(e){
       note("mailMsg",e.message,true);
     }finally{

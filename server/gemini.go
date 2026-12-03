@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-var ErrAINotConfigured = errors.New("后台尚未启用或配置 Gemini API Key，请先在管理员控制台「AI 模型配置」中设置")
+var ErrAINotConfigured = errors.New("后台尚未启用或配置 AI 模型 API Key，请先在管理员控制台「AI 模型配置」中设置")
 
 type GeminiClient struct {
 	httpClient *http.Client
@@ -64,10 +64,212 @@ type geminiInteractionResponse struct {
 
 type geminiAPIErrorEnvelope struct {
 	Error *struct {
-		Code    int    `json:"code"`
+		Code    any    `json:"code"`
 		Message string `json:"message"`
 		Status  string `json:"status"`
 	} `json:"error"`
+}
+
+type openAIChatRequest struct {
+	Model       string              `json:"model"`
+	Messages    []openAIChatMessage `json:"messages"`
+	MaxTokens   int                 `json:"max_tokens,omitempty"`
+	Temperature float64             `json:"temperature,omitempty"`
+}
+
+type openAIChatMessage struct {
+	Role    string `json:"role"`
+	Content any    `json:"content"`
+}
+
+type openAIImageURL struct {
+	URL string `json:"url"`
+}
+
+type openAIContentPart struct {
+	Type     string          `json:"type"`
+	Text     string          `json:"text,omitempty"`
+	ImageURL *openAIImageURL `json:"image_url,omitempty"`
+}
+
+type openAIChatResponse struct {
+	Choices []struct {
+		Message struct {
+			Content any `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+	Error *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+func openAIChatEndpoint(baseURL string) string {
+	u := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if strings.HasSuffix(u, "/chat/completions") {
+		return u
+	}
+	return u + "/chat/completions"
+}
+
+func parseOpenAIMessageText(content any) string {
+	switch v := content.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case []any:
+		var parts []string
+		for _, item := range v {
+			if m, ok := item.(map[string]any); ok {
+				if t, ok2 := m["text"].(string); ok2 && strings.TrimSpace(t) != "" {
+					parts = append(parts, strings.TrimSpace(t))
+				}
+			}
+		}
+		return strings.TrimSpace(strings.Join(parts, "\n"))
+	default:
+		return ""
+	}
+}
+
+func buildCombinedSystemPrompt(rolePrompt, extraPrompt string) string {
+	parts := make([]string, 0, 2)
+	if strings.TrimSpace(rolePrompt) != "" {
+		parts = append(parts, strings.TrimSpace(rolePrompt))
+	}
+	if strings.TrimSpace(extraPrompt) != "" {
+		parts = append(parts, "额外设定："+strings.TrimSpace(extraPrompt))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func (c *GeminiClient) complete(
+	ctx context.Context,
+	cfg AISettings,
+	systemPrompt string,
+	promptText string,
+	photoDataURL string,
+	maxTokens int,
+) (string, int64, error) {
+	if !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
+		return "", 0, ErrAINotConfigured
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+	}
+	if cfg.Protocol == "openai" {
+		return c.callOpenAIChat(ctx, cfg, systemPrompt, promptText, photoDataURL, maxTokens)
+	}
+	var input any = promptText
+	if strings.TrimSpace(photoDataURL) != "" {
+		mt, b64, ok := splitDataURLForGemini(photoDataURL)
+		if !ok {
+			return "", 0, errors.New("该打卡记录没有可识别的图片数据")
+		}
+		input = []geminiContentBlock{
+			{Type: "text", Text: promptText},
+			{Type: "image", Data: b64, MimeType: mt},
+		}
+	}
+	return c.createInteraction(ctx, cfg, systemPrompt, input, maxTokens)
+}
+
+func (c *GeminiClient) callOpenAIChat(
+	ctx context.Context,
+	cfg AISettings,
+	systemPrompt string,
+	promptText string,
+	photoDataURL string,
+	maxTokens int,
+) (string, int64, error) {
+	model := strings.TrimSpace(cfg.Model)
+	if model == "" {
+		return "", 0, errors.New("请先填写或选择模型 ID")
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if baseURL == "" {
+		return "", 0, errors.New("请先配置接口 Base URL")
+	}
+
+	msgs := make([]openAIChatMessage, 0, 2)
+	if sys := buildCombinedSystemPrompt(systemPrompt, cfg.SystemPrompt); sys != "" {
+		msgs = append(msgs, openAIChatMessage{Role: "system", Content: sys})
+	}
+	var userContent any = promptText
+	if strings.TrimSpace(photoDataURL) != "" {
+		mt, b64, ok := splitDataURLForGemini(photoDataURL)
+		if !ok {
+			return "", 0, errors.New("该打卡记录没有可识别的图片数据")
+		}
+		userContent = []openAIContentPart{
+			{Type: "text", Text: promptText},
+			{Type: "image_url", ImageURL: &openAIImageURL{URL: "data:" + mt + ";base64," + b64}},
+		}
+	}
+	msgs = append(msgs, openAIChatMessage{Role: "user", Content: userContent})
+
+	reqBody := openAIChatRequest{
+		Model:       model,
+		Messages:    msgs,
+		MaxTokens:   maxTokens,
+		Temperature: 0.7,
+	}
+	payload, err := json.Marshal(reqBody)
+	if err != nil {
+		return "", 0, err
+	}
+
+	endpoint := openAIChatEndpoint(baseURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return "", 0, err
+	}
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(cfg.APIKey))
+
+	started := time.Now()
+	resp, err := c.httpClient.Do(req)
+	latencyMs := time.Since(started).Milliseconds()
+	if err != nil {
+		return "", latencyMs, fmt.Errorf("连接 %s 接口失败：%w", nonEmpty(cfg.ProviderName, "AI"), err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if err != nil {
+		return "", latencyMs, fmt.Errorf("读取 AI 响应失败：%w", err)
+	}
+
+	var parsed openAIChatResponse
+	_ = json.Unmarshal(raw, &parsed)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msg := ""
+		if parsed.Error != nil {
+			msg = strings.TrimSpace(parsed.Error.Message)
+		}
+		if msg == "" {
+			var env geminiAPIErrorEnvelope
+			_ = json.Unmarshal(raw, &env)
+			if env.Error != nil {
+				msg = strings.TrimSpace(env.Error.Message)
+			}
+		}
+		if msg != "" {
+			return "", latencyMs, fmt.Errorf("%s 返回错误 (%d)：%s", nonEmpty(cfg.ProviderName, "AI"), resp.StatusCode, msg)
+		}
+		return "", latencyMs, fmt.Errorf("%s 接口请求失败 (HTTP %d)", nonEmpty(cfg.ProviderName, "AI"), resp.StatusCode)
+	}
+	if parsed.Error != nil && strings.TrimSpace(parsed.Error.Message) != "" {
+		return "", latencyMs, fmt.Errorf("%s 返回错误：%s", nonEmpty(cfg.ProviderName, "AI"), strings.TrimSpace(parsed.Error.Message))
+	}
+	if len(parsed.Choices) == 0 {
+		return "", latencyMs, errors.New("AI 返回结果为空，请稍后重试")
+	}
+	text := parseOpenAIMessageText(parsed.Choices[0].Message.Content)
+	if text == "" {
+		return "", latencyMs, errors.New("AI 返回文本为空，请检查所选模型是否支持该输入")
+	}
+	return text, latencyMs, nil
 }
 
 func (c *GeminiClient) createInteraction(
@@ -92,18 +294,10 @@ func (c *GeminiClient) createInteraction(
 		baseURL = DefaultGeminiBaseURL
 	}
 
-	sysParts := make([]string, 0, 2)
-	if strings.TrimSpace(systemPrompt) != "" {
-		sysParts = append(sysParts, strings.TrimSpace(systemPrompt))
-	}
-	if strings.TrimSpace(cfg.SystemPrompt) != "" {
-		sysParts = append(sysParts, "额外设定："+strings.TrimSpace(cfg.SystemPrompt))
-	}
-
 	reqBody := geminiInteractionRequest{
 		Model:             model,
 		Input:             input,
-		SystemInstruction: strings.Join(sysParts, "\n"),
+		SystemInstruction: buildCombinedSystemPrompt(systemPrompt, cfg.SystemPrompt),
 		Store:             false,
 	}
 	if maxTokens > 0 {
@@ -222,6 +416,27 @@ func (a *AppServer) geminiCfgForTest(override AISettingsInput) (AISettings, erro
 	if err != nil {
 		return AISettings{}, err
 	}
+	targetSpec, ok := findAIProviderSpec(cfg.Provider)
+	if !ok {
+		targetSpec = defaultProviderSpec()
+	}
+	if override.Provider != nil && strings.TrimSpace(*override.Provider) != "" {
+		chosen, valid := findAIProviderSpec(*override.Provider)
+		if !valid {
+			return AISettings{}, errors.New("不支持的模型厂家：" + strings.TrimSpace(*override.Provider))
+		}
+		targetSpec = chosen
+		vals, _, _ := a.store.loadRawAISettingMap()
+		k, src, m, b := resolveProviderFields(vals, targetSpec, true)
+		cfg.Provider = targetSpec.ID
+		cfg.ProviderName = targetSpec.Name
+		cfg.Protocol = targetSpec.Protocol
+		cfg.SupportsVision = targetSpec.SupportsVision
+		cfg.APIKey = k
+		cfg.KeySource = src
+		cfg.Model = m
+		cfg.BaseURL = b
+	}
 	if override.APIKey != nil && strings.TrimSpace(*override.APIKey) != "" {
 		cfg.APIKey = strings.TrimSpace(*override.APIKey)
 	}
@@ -229,23 +444,24 @@ func (a *AppServer) geminiCfgForTest(override AISettingsInput) (AISettings, erro
 		cfg.Model = strings.TrimSpace(*override.Model)
 	}
 	if override.BaseURL != nil && strings.TrimSpace(*override.BaseURL) != "" {
-		u, err := sanitizeGeminiBaseURL(*override.BaseURL)
+		u, err := sanitizeAIBaseURL(*override.BaseURL, targetSpec.DefaultBaseURL)
 		if err != nil {
 			return AISettings{}, err
 		}
 		cfg.BaseURL = u
 	}
-	// 测试按钮允许在未开启总开关时验证填入的 Key / 代理地址
+	// 测试按钮允许在未开启总开关时验证填入的 Key / 厂家 / 代理地址
 	cfg.Enabled = true
 	return cfg, nil
 }
 
 func (c *GeminiClient) TestConnection(ctx context.Context, cfg AISettings) (reply string, latencyMs int64, err error) {
-	return c.createInteraction(
+	return c.complete(
 		ctx,
 		cfg,
 		"你是连通性检测助手，请仅简短回复一句中文问候（20字以内）。",
 		"你好，请确认当前服务连接正常。",
+		"",
 		80,
 	)
 }
@@ -289,11 +505,12 @@ JSON 字段要求：
 3. "suggested_letter"：以爸爸妈妈口吻写给孩子的一封短表扬信（70~130字，温柔具体、能鼓励孩子）。`,
 		childName, NormalizeAge(childAge), periodLabel, startDate, endDate, totalCheckins, totalXP, statsText)
 
-	raw, lat, err := c.createInteraction(
+	raw, lat, err := c.complete(
 		ctx,
 		cfg,
 		"你是温柔专业的家庭教育顾问，擅长发现孩子微小进步并用正向鼓励语言沟通。请严格输出合法 JSON。",
 		prompt,
+		"",
 		600,
 	)
 	if err != nil {
@@ -351,11 +568,12 @@ func (c *GeminiClient) AssistParentLetter(
 {"title": "信件标题（18字以内，可带1个合适Emoji）", "content": "信件正文（80~160字，亲切自然、不要说教）"}`,
 		parentName, childName, NormalizeAge(childAge), tone, modeHint)
 
-	raw, lat, err := c.createInteraction(
+	raw, lat, err := c.complete(
 		ctx,
 		cfg,
 		"你是擅长亲子沟通的教育助手，帮助家长用孩子听得懂、受鼓舞的方式写信。请严格输出合法 JSON。",
 		prompt,
+		"",
 		450,
 	)
 	if err != nil {
@@ -390,10 +608,6 @@ func (c *GeminiClient) ReviewCheckinPhoto(
 	taskLabel string,
 	photoDataURL string,
 ) (*AIPhotoReviewResult, error) {
-	mt, b64, ok := splitDataURLForGemini(photoDataURL)
-	if !ok {
-		return nil, errors.New("该打卡记录没有可识别的图片数据")
-	}
 	if childName == "" {
 		childName = "小朋友"
 	}
@@ -405,16 +619,12 @@ func (c *GeminiClient) ReviewCheckinPhoto(
   "suggestion": "一句温和友好的提醒或下一步建议（15~40字；若很好可给进阶鼓励）"
 }`, childName, NormalizeAge(childAge), taskLabel)
 
-	blocks := []geminiContentBlock{
-		{Type: "text", Text: prompt},
-		{Type: "image", Data: b64, MimeType: mt},
-	}
-
-	raw, lat, err := c.createInteraction(
+	raw, lat, err := c.complete(
 		ctx,
 		cfg,
 		"你是儿童习惯养成平台的 AI 学习观察员，请用温暖、保护孩子自信心的方式点评打卡照片。严格输出合法 JSON。",
-		blocks,
+		prompt,
+		photoDataURL,
 		400,
 	)
 	if err != nil {
@@ -469,11 +679,12 @@ func (c *GeminiClient) GeneratePetReply(
 请完全用宠物第一人称直接回复 1~2 句话（25~60字，可爱、暖心、有活力，可以带1个可爱Emoji，不要讲大道理，不要使用Markdown）。`,
 		petName, speciesName, levelName, healthText, childName, todayDone, totalTasks, ask)
 
-	reply, _, err := c.createInteraction(
+	reply, _, err := c.complete(
 		ctx,
 		cfg,
 		"你是一只住在「成长小伙伴」里的小宠物，性格软萌、忠诚、擅长用简短活泼的儿童语言陪伴和鼓励小主人。",
 		prompt,
+		"",
 		150,
 	)
 	return reply, err
@@ -498,11 +709,12 @@ func (c *GeminiClient) ExplainQuizQuestion(
 3. 长度控制在 55~110 字，亲切口语化，不要使用 Markdown 标题。`,
 		NormalizeAge(childAge), question, correctAnswer, nonEmpty(wrongChoice, "未作答"), correctAnswer)
 
-	reply, _, err := c.createInteraction(
+	reply, _, err := c.complete(
 		ctx,
 		cfg,
 		"你是小朋友喜欢的趣味小老师，擅长用浅显生动的小故事讲懂知识。",
 		prompt,
+		"",
 		220,
 	)
 	return reply, err
@@ -545,11 +757,12 @@ func (c *GeminiClient) GenerateQuizQuestions(
 {"questions":[{"category":"数学/语文/科学百科/英语/趣味思维","question":"题干","options":["正确答案","干扰项1","干扰项2"],"explain":"一句话解析"}]}`,
 		fmt.Sprintf("%d", age), ageLabel, count, DifficultyLabelZh(diff), topicHint)
 
-	raw, _, err := c.createInteraction(
+	raw, _, err := c.complete(
 		ctx,
 		cfg,
 		"你是熟悉中国小学课程标准（苏教/人教/译林）的少儿教育出题专家。请严格输出合法 JSON。",
 		prompt,
+		"",
 		900,
 	)
 	if err != nil {

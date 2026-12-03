@@ -4532,50 +4532,209 @@ func asInt64(v any, def int64) int64 {
 	}
 }
 
-/* ==================== 系统 AI（Gemini）配置与业务上下文 ==================== */
+/* ==================== 系统多厂家 AI（Gemini / 国内 OpenAI 兼容）配置 ==================== */
 
 const (
+	DefaultAIProvider    = "gemini"
 	DefaultGeminiModel   = "gemini-4-hydrogen"
 	DefaultGeminiBaseURL = "https://generativelanguage.googleapis.com"
 )
 
-type GeminiModelOption struct {
+type AIModelOption struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 }
 
-// SupportedGeminiModels 提供管理后台可选的当前代次 Gemini 模型列表。
-var SupportedGeminiModels = []GeminiModelOption{
+// GeminiModelOption 保留兼容类型别名。
+type GeminiModelOption = AIModelOption
+
+type AIProviderSpec struct {
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	Protocol       string          `json:"protocol"` // "openai" | "gemini"
+	DefaultBaseURL string          `json:"default_base_url"`
+	SupportsVision bool            `json:"supports_vision"`
+	Badge          string          `json:"badge"`
+	Hint           string          `json:"hint"`
+	EnvKeyNames    []string        `json:"-"`
+	Models         []AIModelOption `json:"models"`
+}
+
+// SupportedGeminiModels 提供可选的当前代次 Gemini 模型列表。
+var SupportedGeminiModels = []AIModelOption{
 	{ID: "gemini-4-hydrogen", Label: "Gemini 4 Hydrogen（快速轻量 · 推荐默认）"},
 	{ID: "gemini-3.5-flash-lite", Label: "Gemini 3.5 Flash-Lite（高并发低延迟）"},
 	{ID: "gemini-4-argon", Label: "Gemini 4 Argon（均衡推理）"},
 	{ID: "gemini-4-carbon", Label: "Gemini 4 Carbon（深度复杂推理）"},
 }
 
+var AIProviders = []AIProviderSpec{
+	{
+		ID:             "qwen",
+		Name:           "通义千问（阿里云百炼）",
+		Protocol:       "openai",
+		DefaultBaseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+		SupportsVision: true,
+		Badge:          "国内直连 · 推荐全能看图",
+		Hint:           "阿里云百炼控制台（bailian.console.aliyun.com）获取 sk- 密钥，国内直连无需代理；支持文本及拍照打卡点评。",
+		EnvKeyNames:    []string{"DASHSCOPE_API_KEY"},
+		Models: []AIModelOption{
+			{ID: "qwen3.5-plus", Label: "Qwen 3.5 Plus（全能多模态 · 推荐）"},
+			{ID: "qwen-plus-latest", Label: "Qwen Plus（高性价比文本均衡）"},
+			{ID: "qwen-vl-plus", Label: "Qwen-VL Plus（拍照识图专用）"},
+			{ID: "qwen-turbo-latest", Label: "Qwen Turbo（极速低延迟）"},
+		},
+	},
+	{
+		ID:             "deepseek",
+		Name:           "DeepSeek（深度求索）",
+		Protocol:       "openai",
+		DefaultBaseURL: "https://api.deepseek.com/v1",
+		SupportsVision: false,
+		Badge:          "国内直连 · 文本性价比高",
+		Hint:           "platform.deepseek.com 申请密钥；总结/写信/出题/萌宠对话极强且极便宜（注：当前对话模型仅支持文本，不支持拍照看图）。",
+		EnvKeyNames:    []string{"DEEPSEEK_API_KEY"},
+		Models: []AIModelOption{
+			{ID: "deepseek-chat", Label: "DeepSeek Chat V3（推荐日常对话/总结/出题）"},
+			{ID: "deepseek-reasoner", Label: "DeepSeek Reasoner R1（深度推理）"},
+		},
+	},
+	{
+		ID:             "doubao",
+		Name:           "豆包（火山方舟 Ark）",
+		Protocol:       "openai",
+		DefaultBaseURL: "https://ark.cn-beijing.volces.com/api/v3",
+		SupportsVision: true,
+		Badge:          "国内直连 · 支持看图",
+		Hint:           "火山引擎控制台开通模型后，可在上方「自定义模型 ID」填写你的 Model ID 或 ep-xxx 推理接入点。",
+		EnvKeyNames:    []string{"ARK_API_KEY"},
+		Models: []AIModelOption{
+			{ID: "doubao-1-5-pro-32k-250115", Label: "Doubao 1.5 Pro（通用推荐）"},
+			{ID: "doubao-1-5-vision-pro-32k-250115", Label: "Doubao 1.5 Vision Pro（拍照看图）"},
+		},
+	},
+	{
+		ID:             "zhipu",
+		Name:           "智谱清言（BigModel）",
+		Protocol:       "openai",
+		DefaultBaseURL: "https://open.bigmodel.cn/api/paas/v4",
+		SupportsVision: true,
+		Badge:          "国内直连 · 支持看图",
+		Hint:           "open.bigmodel.cn 注册即有免费/低价额度；glm-4v-flash 支持打卡拍照点评。",
+		EnvKeyNames:    []string{"ZHIPU_API_KEY"},
+		Models: []AIModelOption{
+			{ID: "glm-4.5-air", Label: "GLM-4.5-Air（高速轻量推荐）"},
+			{ID: "glm-4v-flash", Label: "GLM-4V-Flash（低成本拍照看图）"},
+			{ID: "glm-4-flash", Label: "GLM-4-Flash（高性价比文本）"},
+		},
+	},
+	{
+		ID:             "kimi",
+		Name:           "Kimi（月之暗面 Moonshot）",
+		Protocol:       "openai",
+		DefaultBaseURL: "https://api.moonshot.cn/v1",
+		SupportsVision: true,
+		Badge:          "国内直连 · 支持看图",
+		Hint:           "platform.moonshot.cn 获取 sk- 密钥，文风细腻适合写亲子表扬信与鼓励回复。",
+		EnvKeyNames:    []string{"MOONSHOT_API_KEY"},
+		Models: []AIModelOption{
+			{ID: "moonshot-v1-auto", Label: "Moonshot v1 Auto（通用对话推荐）"},
+			{ID: "moonshot-v1-8k-vision-preview", Label: "Moonshot v1 Vision（支持看图）"},
+		},
+	},
+	{
+		ID:             "openai",
+		Name:           "通用 OpenAI 兼容（OpenAI / OneAPI / 硅基流动）",
+		Protocol:       "openai",
+		DefaultBaseURL: "https://api.openai.com/v1",
+		SupportsVision: true,
+		Badge:          "通用协议 · 自定义中转",
+		Hint:           "兼容所有 /v1/chat/completions 接口（如 SiliconFlow、OneAPI、NewAPI、OpenAI 官方），请自行填写对应 Base URL 与模型 ID。",
+		EnvKeyNames:    []string{"OPENAI_API_KEY"},
+		Models: []AIModelOption{
+			{ID: "gpt-4.1-mini", Label: "GPT-4.1 Mini（均衡多模态）"},
+			{ID: "gpt-4o-mini", Label: "GPT-4o Mini（轻量快响）"},
+			{ID: "Qwen/Qwen2.5-7B-Instruct", Label: "Qwen2.5-7B（硅基流动等常用）"},
+		},
+	},
+	{
+		ID:             "gemini",
+		Name:           "Google Gemini（官方 / 反代）",
+		Protocol:       "gemini",
+		DefaultBaseURL: DefaultGeminiBaseURL,
+		SupportsVision: true,
+		Badge:          "海外 / 需结算或反代",
+		Hint:           "通过 Interactions API v1 调用；直连需海外节点或配置反代 Base URL，并确认项目已启用计费或免费层资格。",
+		EnvKeyNames:    []string{"GEMINI_API_KEY"},
+		Models:         SupportedGeminiModels,
+	},
+}
+
+func findAIProviderSpec(id string) (AIProviderSpec, bool) {
+	norm := strings.ToLower(strings.TrimSpace(id))
+	for _, sp := range AIProviders {
+		if sp.ID == norm {
+			return sp, true
+		}
+	}
+	return AIProviderSpec{}, false
+}
+
+func defaultProviderSpec() AIProviderSpec {
+	sp, _ := findAIProviderSpec(DefaultAIProvider)
+	return sp
+}
+
+type AIProviderView struct {
+	ID             string          `json:"id"`
+	Name           string          `json:"name"`
+	Protocol       string          `json:"protocol"`
+	DefaultBaseURL string          `json:"default_base_url"`
+	SupportsVision bool            `json:"supports_vision"`
+	Badge          string          `json:"badge"`
+	Hint           string          `json:"hint"`
+	HasKey         bool            `json:"has_key"`
+	MaskedKey      string          `json:"masked_key"`
+	KeySource      string          `json:"key_source"`
+	Model          string          `json:"model"`
+	BaseURL        string          `json:"base_url"`
+	Models         []AIModelOption `json:"models"`
+}
+
 type AISettings struct {
-	Enabled      bool
-	APIKey       string
-	KeySource    string // "db" | "env" | "none"
-	Model        string
-	BaseURL      string
-	SystemPrompt string
-	UpdatedAt    int64
+	Provider       string
+	ProviderName   string
+	Protocol       string // "openai" | "gemini"
+	SupportsVision bool
+	Enabled        bool
+	APIKey         string
+	KeySource      string // "db" | "env" | "none"
+	Model          string
+	BaseURL        string
+	SystemPrompt   string
+	UpdatedAt      int64
 }
 
 type AISettingsDTO struct {
-	Enabled         bool                `json:"enabled"`
-	HasKey          bool                `json:"has_key"`
-	MaskedKey       string              `json:"masked_key"`
-	KeySource       string              `json:"key_source"`
-	Model           string              `json:"model"`
-	BaseURL         string              `json:"base_url"`
-	SystemPrompt    string              `json:"system_prompt"`
-	UpdatedAt       int64               `json:"updated_at"`
-	Ready           bool                `json:"ready"`
-	SupportedModels []GeminiModelOption `json:"supported_models"`
+	Provider        string           `json:"provider"`
+	ProviderName    string           `json:"provider_name"`
+	Protocol        string           `json:"protocol"`
+	SupportsVision  bool             `json:"supports_vision"`
+	Enabled         bool             `json:"enabled"`
+	HasKey          bool             `json:"has_key"`
+	MaskedKey       string           `json:"masked_key"`
+	KeySource       string           `json:"key_source"`
+	Model           string           `json:"model"`
+	BaseURL         string           `json:"base_url"`
+	SystemPrompt    string           `json:"system_prompt"`
+	UpdatedAt       int64            `json:"updated_at"`
+	Ready           bool             `json:"ready"`
+	SupportedModels []AIModelOption  `json:"supported_models"`
+	Providers       []AIProviderView `json:"providers"`
 }
 
 type AISettingsInput struct {
+	Provider     *string `json:"provider"`
 	Enabled      *bool   `json:"enabled"`
 	APIKey       *string `json:"api_key"`
 	ClearKey     bool    `json:"clear_key"`
@@ -4596,10 +4755,10 @@ func maskAPIKey(raw string) string {
 	return string(r[:4]) + "••••" + string(r[len(r)-4:])
 }
 
-func sanitizeGeminiBaseURL(raw string) (string, error) {
+func sanitizeAIBaseURL(raw, fallback string) (string, error) {
 	u := strings.TrimSpace(raw)
 	if u == "" {
-		return DefaultGeminiBaseURL, nil
+		return fallback, nil
 	}
 	u = strings.TrimRight(u, "/")
 	if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
@@ -4608,12 +4767,71 @@ func sanitizeGeminiBaseURL(raw string) (string, error) {
 	return u, nil
 }
 
-func (s *Store) GetAISettings() (AISettings, error) {
+func sanitizeGeminiBaseURL(raw string) (string, error) {
+	return sanitizeAIBaseURL(raw, DefaultGeminiBaseURL)
+}
+
+func resolveProviderFields(vals map[string]string, spec AIProviderSpec, isActive bool) (apiKey, keySource, model, baseURL string) {
+	var dbKey, dbModel, dbBase string
+	if spec.ID == "gemini" {
+		dbKey = strings.TrimSpace(vals["gemini_api_key"])
+		if dbKey == "" {
+			dbKey = strings.TrimSpace(vals["ai_gemini_api_key"])
+		}
+		dbModel = strings.TrimSpace(vals["gemini_model"])
+		dbBase = strings.TrimSpace(vals["gemini_base_url"])
+	} else {
+		dbKey = strings.TrimSpace(vals["ai_"+spec.ID+"_api_key"])
+		dbModel = strings.TrimSpace(vals["ai_"+spec.ID+"_model"])
+		dbBase = strings.TrimSpace(vals["ai_"+spec.ID+"_base_url"])
+	}
+
+	envKey := ""
+	for _, envName := range spec.EnvKeyNames {
+		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
+			envKey = v
+			break
+		}
+	}
+	if envKey == "" && isActive {
+		envKey = strings.TrimSpace(os.Getenv("AI_API_KEY"))
+	}
+
+	keySource = "none"
+	if dbKey != "" {
+		apiKey = dbKey
+		keySource = "db"
+	} else if envKey != "" {
+		apiKey = envKey
+		keySource = "env"
+	}
+
+	model = dbModel
+	if model == "" && spec.ID == "gemini" {
+		model = strings.TrimSpace(os.Getenv("GEMINI_MODEL"))
+	}
+	if model == "" && len(spec.Models) > 0 {
+		model = spec.Models[0].ID
+	}
+
+	baseURL = dbBase
+	if baseURL == "" && spec.ID == "gemini" {
+		baseURL = strings.TrimSpace(os.Getenv("GEMINI_BASE_URL"))
+	}
+	if cleanURL, err := sanitizeAIBaseURL(baseURL, spec.DefaultBaseURL); err == nil {
+		baseURL = cleanURL
+	} else {
+		baseURL = spec.DefaultBaseURL
+	}
+	return apiKey, keySource, model, baseURL
+}
+
+func (s *Store) loadRawAISettingMap() (map[string]string, int64, error) {
 	vals := make(map[string]string)
 	var latestUpdated int64
 	err := s.db.WithLock(func(tx *Tx) error {
 		return tx.Query(
-			"SELECT key, value, updated_at FROM system_settings WHERE key LIKE 'gemini_%'",
+			"SELECT key, value, updated_at FROM system_settings WHERE key LIKE 'gemini_%' OR key LIKE 'ai_%'",
 			func(r SQLiteRow) error {
 				vals[r.String(0)] = r.String(1)
 				if u := r.Int64(2); u > latestUpdated {
@@ -4623,62 +4841,95 @@ func (s *Store) GetAISettings() (AISettings, error) {
 			},
 		)
 	})
+	return vals, latestUpdated, err
+}
+
+func (s *Store) GetAISettings() (AISettings, error) {
+	vals, latestUpdated, err := s.loadRawAISettingMap()
 	if err != nil {
 		return AISettings{}, err
 	}
 
-	dbKey := strings.TrimSpace(vals["gemini_api_key"])
-	envKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
-	resolvedKey := ""
-	keySource := "none"
-	if dbKey != "" {
-		resolvedKey = dbKey
-		keySource = "db"
-	} else if envKey != "" {
-		resolvedKey = envKey
-		keySource = "env"
+	provID := strings.ToLower(strings.TrimSpace(vals["ai_provider"]))
+	if provID == "" {
+		provID = strings.ToLower(strings.TrimSpace(os.Getenv("AI_PROVIDER")))
+	}
+	spec, ok := findAIProviderSpec(provID)
+	if !ok {
+		spec = defaultProviderSpec()
 	}
 
-	enabled := resolvedKey != ""
-	if rawEn, ok := vals["gemini_enabled"]; ok && strings.TrimSpace(rawEn) != "" {
+	apiKey, keySource, model, baseURL := resolveProviderFields(vals, spec, true)
+
+	enabled := apiKey != ""
+	if rawEn, ok := vals["ai_enabled"]; ok && strings.TrimSpace(rawEn) != "" {
+		enabled = rawEn == "1" || strings.EqualFold(strings.TrimSpace(rawEn), "true")
+	} else if rawEn, ok := vals["gemini_enabled"]; ok && strings.TrimSpace(rawEn) != "" {
 		enabled = rawEn == "1" || strings.EqualFold(strings.TrimSpace(rawEn), "true")
 	}
 
-	model := strings.TrimSpace(vals["gemini_model"])
-	if model == "" {
-		model = strings.TrimSpace(os.Getenv("GEMINI_MODEL"))
-	}
-	if model == "" {
-		model = DefaultGeminiModel
-	}
-
-	baseURL := strings.TrimSpace(vals["gemini_base_url"])
-	if baseURL == "" {
-		baseURL = strings.TrimSpace(os.Getenv("GEMINI_BASE_URL"))
-	}
-	if cleanURL, err := sanitizeGeminiBaseURL(baseURL); err == nil {
-		baseURL = cleanURL
-	} else {
-		baseURL = DefaultGeminiBaseURL
+	sysPrompt := strings.TrimSpace(vals["ai_system_prompt"])
+	if sysPrompt == "" {
+		sysPrompt = strings.TrimSpace(vals["gemini_system_prompt"])
 	}
 
 	return AISettings{
-		Enabled:      enabled,
-		APIKey:       resolvedKey,
-		KeySource:    keySource,
-		Model:        model,
-		BaseURL:      baseURL,
-		SystemPrompt: strings.TrimSpace(vals["gemini_system_prompt"]),
-		UpdatedAt:    latestUpdated,
+		Provider:       spec.ID,
+		ProviderName:   spec.Name,
+		Protocol:       spec.Protocol,
+		SupportsVision: spec.SupportsVision,
+		Enabled:        enabled,
+		APIKey:         apiKey,
+		KeySource:      keySource,
+		Model:          model,
+		BaseURL:        baseURL,
+		SystemPrompt:   sysPrompt,
+		UpdatedAt:      latestUpdated,
 	}, nil
 }
 
 func (s *Store) GetAISettingsView() (AISettingsDTO, error) {
+	vals, latestUpdated, err := s.loadRawAISettingMap()
+	if err != nil {
+		return AISettingsDTO{}, err
+	}
 	cfg, err := s.GetAISettings()
 	if err != nil {
 		return AISettingsDTO{}, err
 	}
+
+	provViews := make([]AIProviderView, 0, len(AIProviders))
+	var activeModels []AIModelOption
+	for _, sp := range AIProviders {
+		k, src, m, b := resolveProviderFields(vals, sp, sp.ID == cfg.Provider)
+		if sp.ID == cfg.Provider {
+			activeModels = sp.Models
+		}
+		provViews = append(provViews, AIProviderView{
+			ID:             sp.ID,
+			Name:           sp.Name,
+			Protocol:       sp.Protocol,
+			DefaultBaseURL: sp.DefaultBaseURL,
+			SupportsVision: sp.SupportsVision,
+			Badge:          sp.Badge,
+			Hint:           sp.Hint,
+			HasKey:         k != "",
+			MaskedKey:      maskAPIKey(k),
+			KeySource:      src,
+			Model:          m,
+			BaseURL:        b,
+			Models:         sp.Models,
+		})
+	}
+	if activeModels == nil {
+		activeModels = SupportedGeminiModels
+	}
+
 	return AISettingsDTO{
+		Provider:        cfg.Provider,
+		ProviderName:    cfg.ProviderName,
+		Protocol:        cfg.Protocol,
+		SupportsVision:  cfg.SupportsVision,
 		Enabled:         cfg.Enabled,
 		HasKey:          cfg.APIKey != "",
 		MaskedKey:       maskAPIKey(cfg.APIKey),
@@ -4686,9 +4937,10 @@ func (s *Store) GetAISettingsView() (AISettingsDTO, error) {
 		Model:           cfg.Model,
 		BaseURL:         cfg.BaseURL,
 		SystemPrompt:    cfg.SystemPrompt,
-		UpdatedAt:       cfg.UpdatedAt,
+		UpdatedAt:       latestUpdated,
 		Ready:           cfg.Enabled && cfg.APIKey != "",
-		SupportedModels: SupportedGeminiModels,
+		SupportedModels: activeModels,
+		Providers:       provViews,
 	}, nil
 }
 
@@ -4702,18 +4954,49 @@ func (s *Store) SaveAISettings(in AISettingsInput) (AISettingsDTO, error) {
 		)
 		return err
 	}
+
+	curCfg, _ := s.GetAISettings()
+	targetSpec, ok := findAIProviderSpec(curCfg.Provider)
+	if !ok {
+		targetSpec = defaultProviderSpec()
+	}
+	if in.Provider != nil && strings.TrimSpace(*in.Provider) != "" {
+		chosen, valid := findAIProviderSpec(*in.Provider)
+		if !valid {
+			return AISettingsDTO{}, errors.New("不支持的模型厂家：" + strings.TrimSpace(*in.Provider))
+		}
+		targetSpec = chosen
+	}
+
+	keySettingName := "ai_" + targetSpec.ID + "_api_key"
+	modelSettingName := "ai_" + targetSpec.ID + "_model"
+	baseSettingName := "ai_" + targetSpec.ID + "_base_url"
+	if targetSpec.ID == "gemini" {
+		keySettingName = "gemini_api_key"
+		modelSettingName = "gemini_model"
+		baseSettingName = "gemini_base_url"
+	}
+
 	err := s.db.WithTx(func(tx *Tx) error {
+		if err := upsert(tx, "ai_provider", targetSpec.ID); err != nil {
+			return err
+		}
 		if in.ClearKey {
-			if err := upsert(tx, "gemini_api_key", ""); err != nil {
+			if err := upsert(tx, keySettingName, ""); err != nil {
 				return err
+			}
+			if targetSpec.ID == "gemini" {
+				if err := upsert(tx, "ai_gemini_api_key", ""); err != nil {
+					return err
+				}
 			}
 		} else if in.APIKey != nil {
 			trimmed := strings.TrimSpace(*in.APIKey)
 			if trimmed != "" {
 				if len(trimmed) < 8 {
-					return errors.New("Gemini API Key 格式太短，请检查后重填")
+					return errors.New("API Key 格式太短，请检查后重填")
 				}
-				if err := upsert(tx, "gemini_api_key", trimmed); err != nil {
+				if err := upsert(tx, keySettingName, trimmed); err != nil {
 					return err
 				}
 			}
@@ -4723,30 +5006,37 @@ func (s *Store) SaveAISettings(in AISettingsInput) (AISettingsDTO, error) {
 			if *in.Enabled {
 				val = "true"
 			}
+			if err := upsert(tx, "ai_enabled", val); err != nil {
+				return err
+			}
 			if err := upsert(tx, "gemini_enabled", val); err != nil {
 				return err
 			}
 		}
 		if in.Model != nil {
 			m := strings.TrimSpace(*in.Model)
-			if m == "" {
-				m = DefaultGeminiModel
+			if m == "" && len(targetSpec.Models) > 0 {
+				m = targetSpec.Models[0].ID
 			}
-			if err := upsert(tx, "gemini_model", truncateRunes(m, 80)); err != nil {
+			if err := upsert(tx, modelSettingName, truncateRunes(m, 120)); err != nil {
 				return err
 			}
 		}
 		if in.BaseURL != nil {
-			cleanURL, err := sanitizeGeminiBaseURL(*in.BaseURL)
+			cleanURL, err := sanitizeAIBaseURL(*in.BaseURL, targetSpec.DefaultBaseURL)
 			if err != nil {
 				return err
 			}
-			if err := upsert(tx, "gemini_base_url", cleanURL); err != nil {
+			if err := upsert(tx, baseSettingName, cleanURL); err != nil {
 				return err
 			}
 		}
 		if in.SystemPrompt != nil {
-			if err := upsert(tx, "gemini_system_prompt", truncateRunes(strings.TrimSpace(*in.SystemPrompt), 600)); err != nil {
+			sp := truncateRunes(strings.TrimSpace(*in.SystemPrompt), 600)
+			if err := upsert(tx, "ai_system_prompt", sp); err != nil {
+				return err
+			}
+			if err := upsert(tx, "gemini_system_prompt", sp); err != nil {
 				return err
 			}
 		}

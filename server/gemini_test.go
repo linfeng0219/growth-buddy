@@ -425,9 +425,9 @@ func TestGeminiBusinessFlowsAndGracefulFallbacks(t *testing.T) {
 		t.Fatalf("child quiz-explain AI failed: %d %+v", st, expAI)
 	}
 
-	// 6. 校验内嵌网页端 UI 包含新增 Gemini 配置与业务入口
+	// 6. 校验内嵌网页端 UI 包含新增 AI 配置与业务入口
 	for path, tokens := range map[string][]string{
-		"/admin.html":  {"tabAI", "btnSaveAI", "btnTestAI", "aiBaseUrl"},
+		"/admin.html":  {"tabAI", "aiProvider", "btnSaveAI", "btnTestAI", "aiBaseUrl", "btnResetAiBaseUrl"},
 		"/parent.html": {"btnAiGrowthSummary", "btnAiMailAssist", "btnPpAiReview", "btnAiQuizGen"},
 	} {
 		resp, err := http.Get(ts.URL + path)
@@ -442,5 +442,172 @@ func TestGeminiBusinessFlowsAndGracefulFallbacks(t *testing.T) {
 				t.Fatalf("expected %s to contain %q", path, tok)
 			}
 		}
+	}
+}
+
+func TestMultiProviderOpenAICompatibleAndPerProviderIsolation(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("AI_PROVIDER", "")
+	t.Setenv("AI_API_KEY", "")
+	t.Setenv("DASHSCOPE_API_KEY", "")
+	t.Setenv("DEEPSEEK_API_KEY", "")
+
+	ts, _, _ := newAITestServer(t)
+
+	// 注册家庭并创建一条带照片的打卡记录用于验证 OpenAI 多模态协议
+	st, reg := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName":    "国内直连测试家",
+		"displayName":   "妈妈",
+		"username":      "qwen_mom",
+		"password":      "pass1234",
+		"childName":     "糯米",
+		"childUsername": "qwen_kid",
+		"childPassword": "kid1234",
+	})
+	if st != 201 {
+		t.Fatalf("register failed: %d %+v", st, reg)
+	}
+	momTok := reg["token"].(string)
+	childID := reg["firstChildId"].(string)
+
+	st, kLogin := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{"username": "qwen_kid", "password": "kid1234"})
+	if st != 200 {
+		t.Fatalf("kid login failed: %d", st)
+	}
+	kidTok := kLogin["token"].(string)
+	today := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
+	_, _ = doJSON(t, ts, "POST", "/api/child/starter-pet", kidTok, map[string]any{"speciesId": "b0", "date": today})
+	_, taskRes := doJSON(t, ts, "POST", "/api/parent/tasks", momTok, map[string]any{"label": "口算练习", "pts": 5, "scope": "all", "require_photo": true})
+	taskID := taskRes["id"].(string)
+	tinyPNG := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	st, ckRes := doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{"taskId": taskID, "date": today, "photoData": tinyPNG})
+	if st != 200 {
+		t.Fatalf("checkin failed: %d %+v", st, ckRes)
+	}
+	logID := ckRes["logId"].(string)
+
+	// 管理员登录
+	st, aLogin := doJSON(t, ts, "POST", "/api/auth/admin-login", "", map[string]any{"username": "admin", "password": "admin1234"})
+	if st != 200 {
+		t.Fatalf("admin login failed: %d", st)
+	}
+	adminTok := aLogin["token"].(string)
+
+	// 启动 Mock OpenAI 兼容服务端（覆盖 通义千问/DeepSeek/豆包/智谱/Kimi 等 /chat/completions 协议）
+	var mu sync.Mutex
+	var lastAuth string
+	var lastModel string
+	var sawOpenAIImage bool
+	mockOpenAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/compatible-mode/v1/chat/completions" {
+			w.WriteHeader(404)
+			return
+		}
+		var reqMap map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&reqMap)
+		rawBytes, _ := json.Marshal(reqMap)
+		rawStr := string(rawBytes)
+
+		mu.Lock()
+		lastAuth = r.Header.Get("Authorization")
+		lastModel, _ = reqMap["model"].(string)
+		if strings.Contains(rawStr, `"image_url"`) && strings.Contains(rawStr, `"data:image/png;base64,`) {
+			sawOpenAIImage = true
+		}
+		mu.Unlock()
+
+		answer := "国内直连服务正常！"
+		switch {
+		case strings.Contains(rawStr, "完成打卡任务"):
+			answer = `{"looks_good":true,"comment":"通义千问看出这道口算写得整洁又准确！","suggestion":"继续每天保持专注练一练"}`
+		case strings.Contains(rawStr, "家庭教育顾问"):
+			answer = `{"summary":"糯米今天完成了口算练习并认真拍照打卡，专注力棒棒的！","suggested_title":"🌟 口算进步赞","suggested_letter":"糯米今天自己完成了口算练习，妈妈为你点赞！"}`
+		case strings.Contains(rawStr, "住在「成长小伙伴」"):
+			answer = "咕噜咕噜~ 小主人完成口算啦，小元气给你加油！"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"role": "assistant", "content": answer}},
+			},
+		})
+	}))
+	defer mockOpenAI.Close()
+
+	// 先在 Gemini 槽位存入一个旧 Key，随后切换到通义千问，验证两槽位互不覆盖
+	st, _, _ = doRawHTTP(t, ts, "PATCH", "/api/admin/ai-config", adminTok, map[string]any{
+		"provider": "gemini",
+		"api_key":  "AIzaOldGeminiKey8888",
+		"enabled":  false,
+	})
+	if st != 200 {
+		t.Fatalf("seed gemini slot failed: %d", st)
+	}
+
+	st, rawQwen, qwenCfg := doRawHTTP(t, ts, "PATCH", "/api/admin/ai-config", adminTok, map[string]any{
+		"provider": "qwen",
+		"enabled":  true,
+		"api_key":  "sk-qwen-secret-9999",
+		"model":    "qwen3.5-plus",
+		"base_url": mockOpenAI.URL + "/compatible-mode/v1",
+	})
+	if st != 200 || qwenCfg["provider"] != "qwen" || qwenCfg["protocol"] != "openai" || qwenCfg["ready"] != true {
+		t.Fatalf("save qwen failed: %d %+v", st, qwenCfg)
+	}
+	if strings.Contains(rawQwen, "sk-qwen-secret-9999") || strings.Contains(rawQwen, "AIzaOldGeminiKey8888") {
+		t.Fatalf("plaintext key leaked in multi-provider response: %s", rawQwen)
+	}
+	provs := qwenCfg["providers"].([]any)
+	foundGemHasKey := false
+	for _, item := range provs {
+		pm := item.(map[string]any)
+		if pm["id"] == "gemini" && pm["has_key"] == true {
+			foundGemHasKey = true
+		}
+	}
+	if !foundGemHasKey {
+		t.Fatalf("expected gemini slot to preserve its own saved key after switching to qwen")
+	}
+
+	// 测试连通性（携带尚未保存的 deepseek 参数，测试不应覆盖当前启用的 qwen 配置）
+	st, _, testRes := doRawHTTP(t, ts, "POST", "/api/admin/ai-config/test", adminTok, map[string]any{
+		"provider": "deepseek",
+		"api_key":  "sk-ds-temp-test-1234",
+		"model":    "deepseek-chat",
+		"base_url": mockOpenAI.URL + "/compatible-mode/v1",
+	})
+	if st != 200 || testRes["ok"] != true || testRes["provider"] != "deepseek" {
+		t.Fatalf("pre-save deepseek test failed: %d %+v", st, testRes)
+	}
+	mu.Lock()
+	gotAuth, gotModel := lastAuth, lastModel
+	mu.Unlock()
+	if gotAuth != "Bearer sk-ds-temp-test-1234" || gotModel != "deepseek-chat" {
+		t.Fatalf("unexpected OpenAI-compatible outbound test headers/model: auth=%q model=%q", gotAuth, gotModel)
+	}
+
+	// 验证当前启用的通义千问完成拍照多模态点评、家长总结与儿童对话
+	st, revRes := doJSON(t, ts, "POST", "/api/parent/ai/review-photo", momTok, map[string]any{"logId": logID})
+	if st != 200 || revRes["review"] == nil {
+		t.Fatalf("openai multimodal photo review failed: %d %+v", st, revRes)
+	}
+	mu.Lock()
+	gotImg := sawOpenAIImage
+	gotQAuth := lastAuth
+	mu.Unlock()
+	if !gotImg || gotQAuth != "Bearer sk-qwen-secret-9999" {
+		t.Fatalf("expected OpenAI image_url block with qwen key, got img=%v auth=%q", gotImg, gotQAuth)
+	}
+
+	st, sumRes := doJSON(t, ts, "POST", "/api/parent/ai/growth-summary", momTok, map[string]any{
+		"childId": childID, "period": "day", "date": today,
+	})
+	if st != 200 || !strings.Contains(sumRes["summary"].(string), "糯米") {
+		t.Fatalf("openai growth-summary failed: %d %+v", st, sumRes)
+	}
+
+	st, petRes := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "完成啦"})
+	if st != 200 || petRes["ai_generated"] != true || !strings.Contains(petRes["reply"].(string), "小元气") {
+		t.Fatalf("openai pet-talk failed: %d %+v", st, petRes)
 	}
 }

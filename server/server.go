@@ -2510,6 +2510,7 @@ func (a *AppServer) handleAdminAI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		dto, err := a.store.SaveAISettings(AISettingsInput{
+			Provider:     mapOptStr(body, "provider"),
 			Enabled:      mapOptBool(body, "enabled"),
 			APIKey:       mapOptStr(body, "api_key"),
 			ClearKey:     mapBool(body, "clear_key"),
@@ -2532,9 +2533,10 @@ func (a *AppServer) handleAdminAI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		cfg, err := a.geminiCfgForTest(AISettingsInput{
-			APIKey:  mapOptStr(body, "api_key"),
-			Model:   mapOptStr(body, "model"),
-			BaseURL: mapOptStr(body, "base_url"),
+			Provider: mapOptStr(body, "provider"),
+			APIKey:   mapOptStr(body, "api_key"),
+			Model:    mapOptStr(body, "model"),
+			BaseURL:  mapOptStr(body, "base_url"),
 		})
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
@@ -2543,20 +2545,24 @@ func (a *AppServer) handleAdminAI(w http.ResponseWriter, r *http.Request) {
 		reply, lat, err := a.gemini.TestConnection(r.Context(), cfg)
 		if err != nil {
 			writeJSON(w, 400, map[string]any{
-				"ok":         false,
-				"error":      err.Error(),
-				"latency_ms": lat,
-				"model":      cfg.Model,
-				"base_url":   cfg.BaseURL,
+				"ok":            false,
+				"error":         err.Error(),
+				"latency_ms":    lat,
+				"provider":      cfg.Provider,
+				"provider_name": cfg.ProviderName,
+				"model":         cfg.Model,
+				"base_url":      cfg.BaseURL,
 			})
 			return
 		}
 		writeJSON(w, 200, map[string]any{
-			"ok":         true,
-			"reply":      reply,
-			"latency_ms": lat,
-			"model":      cfg.Model,
-			"base_url":   cfg.BaseURL,
+			"ok":            true,
+			"reply":         reply,
+			"latency_ms":    lat,
+			"provider":      cfg.Provider,
+			"provider_name": cfg.ProviderName,
+			"model":         cfg.Model,
+			"base_url":      cfg.BaseURL,
 		})
 		return
 	}
