@@ -4579,11 +4579,9 @@ var AIProviders = []AIProviderSpec{
 		Hint:           "阿里云百炼控制台（bailian.console.aliyun.com）获取 sk- 密钥，国内直连无需代理；支持文本及拍照打卡点评。",
 		EnvKeyNames:    []string{"DASHSCOPE_API_KEY"},
 		Models: []AIModelOption{
-			{ID: "qwen3-vl-plus", Label: "qwen3-vl-plus（推荐 · 文本+拍照看图全支持 · 百炼常驻1M免费）"},
-			{ID: "qwen3.7-plus", Label: "qwen3.7-plus（文本对话/总结/出题 · 百炼1M免费）"},
-			{ID: "qwen4-max", Label: "qwen4-max（旗舰强推理 · 百炼1M免费）"},
-			{ID: "qwen-vl-plus", Label: "qwen-vl-plus（经典看图模型）"},
-			{ID: "qwen-plus", Label: "qwen-plus（经典文本均衡）"},
+			{ID: "qwen3.8-flash", Label: "qwen3.8-flash（推荐默认 · 极速响应 · 支持图文看图）"},
+			{ID: "qwen3.8-max", Label: "qwen3.8-max（高阶推理与高质量文案）"},
+			{ID: "qwen4-max", Label: "qwen4-max（旗舰强推理）"},
 		},
 	},
 	{
