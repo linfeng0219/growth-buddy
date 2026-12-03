@@ -665,7 +665,7 @@ func TestAIQuizParallelAndPrefetchFastPath(t *testing.T) {
 		mu.Unlock()
 
 		// 模拟上游首字响应耗时，验证并发 3 路调用重叠执行
-		time.Sleep(45 * time.Millisecond)
+		time.Sleep(60 * time.Millisecond)
 
 		mu.Lock()
 		inflight--
@@ -721,7 +721,7 @@ func TestAIQuizParallelAndPrefetchFastPath(t *testing.T) {
 		"childUsername": "fast_kid",
 		"childPassword": "kid1234",
 	})
-	if st != 200 {
+	if st != 201 {
 		t.Fatalf("register-family failed: %d %+v", st, reg)
 	}
 	dadTok := reg["token"].(string)
