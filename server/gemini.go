@@ -216,9 +216,10 @@ func (c *GeminiClient) callOpenAIChat(
 		MaxTokens:   maxTokens,
 		Temperature: 0.7,
 	}
-	// 百炼 Qwen3/Qwen3.5 系列混合思考模型在非流式模式下默认开启思考，容易耗时过长或挤占 JSON 输出预算；
+	// 百炼 Qwen3/Qwen4 系列混合思考模型在非流式模式下默认开启思考，容易耗时过长或挤占 JSON 输出预算；
 	// 在本系统的实时交互/结构化出题场景显式关闭深度思考，响应更快更稳定。
-	if cfg.Provider == "qwen" && strings.HasPrefix(strings.ToLower(model), "qwen3") {
+	lowModel := strings.ToLower(model)
+	if cfg.Provider == "qwen" && (strings.HasPrefix(lowModel, "qwen3") || strings.HasPrefix(lowModel, "qwen4")) {
 		f := false
 		reqBody.EnableThinking = &f
 	}
