@@ -522,7 +522,7 @@ func TestMultiProviderOpenAICompatibleAndPerProviderIsolation(t *testing.T) {
 			answer = `{"looks_good":true,"comment":"通义千问看出这道口算写得整洁又准确！","suggestion":"继续每天保持专注练一练"}`
 		case strings.Contains(rawStr, "家庭教育顾问"):
 			answer = `{"summary":"糯米今天完成了口算练习并认真拍照打卡，专注力棒棒的！","suggested_title":"🌟 口算进步赞","suggested_letter":"糯米今天自己完成了口算练习，妈妈为你点赞！"}`
-		case strings.Contains(rawStr, "教育出题老师"):
+		case strings.Contains(rawStr, "出题老师"):
 			if strings.Contains(rawStr, "9 + 6 = ?") {
 				answer = `{"questions":[{"category":"科学百科","question":"晴天太阳下，什么时候人影最短？","options":["中午","早晨","傍晚"],"explain":"中午太阳最高，影子最短"}]}`
 			} else {
@@ -633,5 +633,170 @@ func TestMultiProviderOpenAICompatibleAndPerProviderIsolation(t *testing.T) {
 	qs2 := secondQuiz["questions"].([]any)
 	if len(qs2) != 1 || qs2[0].(map[string]any)["question"] != "晴天太阳下，什么时候人影最短？" || qs2[0].(map[string]any)["explain"] == "" {
 		t.Fatalf("expected second call to receive avoid history and return distinct question with explain, got %+v", secondQuiz)
+	}
+}
+
+func TestAIQuizParallelAndPrefetchFastPath(t *testing.T) {
+	canned := []string{
+		`{"questions":[{"category":"生活数学","question":"小红有8颗糖，吃了3颗还剩几颗？","options":["5颗","4颗","6颗"],"explain":"8-3=5"}]}`,
+		`{"questions":[{"category":"语文识字","question":"下面哪个词描写春天的微风最贴切？","options":["和煦","凛冽","刺骨"],"explain":"和煦形容春风温暖"}]}`,
+		`{"questions":[{"category":"科学百科","question":"水在标准大气压下多少度会结冰？","options":["0摄氏度","50摄氏度","100摄氏度"],"explain":"水的冰点是0摄氏度"}]}`,
+		`{"questions":[{"category":"逻辑观察","question":"规律数列 2、4、6、8 后面是几？","options":["10","9","12"],"explain":"每次加2"}]}`,
+		`{"questions":[{"category":"安全常识","question":"过马路看见红灯亮起应该怎么做？","options":["停下等待","快速跑过","边玩边走"],"explain":"红灯停绿灯行"}]}`,
+		`{"questions":[{"category":"趣味自然","question":"向日葵白天通常面向什么方向？","options":["太阳","北方","地下"],"explain":"向日葵有向光性"}]}`,
+		`{"questions":[{"category":"生活数学","question":"1元钱可以换多少个5角硬币？","options":["2个","5个","10个"],"explain":"1元等于10角"}]}`,
+		`{"questions":[{"category":"古诗积累","question":"床前明月光的下一句是什么？","options":["疑是地上霜","低头思故乡","举头望明月"],"explain":"出自静夜思"}]}`,
+		`{"questions":[{"category":"科学百科","question":"地球围绕哪颗恒星公转？","options":["太阳","月亮","火星"],"explain":"地球围绕太阳公转"}]}`,
+	}
+
+	var mu sync.Mutex
+	inflight := 0
+	maxInflight := 0
+	callSeq := 0
+	mockAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		inflight++
+		if inflight > maxInflight {
+			maxInflight = inflight
+		}
+		callSeq++
+		idx := (callSeq - 1) % len(canned)
+		mu.Unlock()
+
+		// 模拟上游首字响应耗时，验证并发 3 路调用重叠执行
+		time.Sleep(45 * time.Millisecond)
+
+		mu.Lock()
+		inflight--
+		mu.Unlock()
+
+		// 验证非思考模式已默认开启
+		if !strings.Contains(string(raw), `"enable_thinking":false`) {
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte(`{"error":"missing enable_thinking=false"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": canned[idx]}},
+			},
+		})
+	}))
+	defer mockAI.Close()
+
+	dir := t.TempDir()
+	store, err := NewStore(filepath.Join(dir, "test.db"), filepath.Join(dir, "rel"))
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	defer store.Close()
+
+	app := NewAppServer(store, "")
+	ts := httptest.NewServer(app)
+	defer func() {
+		app.WaitAIBackground()
+		ts.Close()
+	}()
+
+	pStr := func(s string) *string { return &s }
+	pBool := func(b bool) *bool { return &b }
+	if _, err := store.SaveAISettings(AISettingsInput{
+		Provider: pStr("qwen"),
+		Enabled:  pBool(true),
+		APIKey:   pStr("sk-speed-test"),
+		Model:    pStr("qwen3.8-flash"),
+		BaseURL:  pStr(mockAI.URL),
+	}); err != nil {
+		t.Fatalf("SaveAISettings failed: %v", err)
+	}
+
+	st, reg := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName":    "极速出题家",
+		"displayName":   "爸爸",
+		"username":      "fast_dad",
+		"password":      "pass1234",
+		"childName":     "跳跳",
+		"childUsername": "fast_kid",
+		"childPassword": "kid1234",
+	})
+	if st != 200 {
+		t.Fatalf("register-family failed: %d %+v", st, reg)
+	}
+	dadTok := reg["token"].(string)
+
+	// 1. 首次批量出题（3 题无指定主题）：应触发 3 路并发直出，并在后台预生成下一批
+	st, firstRes := doJSON(t, ts, "POST", "/api/parent/ai/quiz-generate", dadTok, map[string]any{
+		"age": 7, "difficulty": "normal", "count": 3,
+	})
+	if st != 200 {
+		t.Fatalf("first parallel quiz-generate failed: %d %+v", st, firstRes)
+	}
+	if cached, _ := firstRes["cached"].(bool); cached {
+		t.Fatalf("expected first cold request to have cached=false, got true")
+	}
+	firstQs, _ := firstRes["questions"].([]any)
+	if len(firstQs) != 3 {
+		t.Fatalf("expected 3 parallel questions, got %d", len(firstQs))
+	}
+	mu.Lock()
+	peak := maxInflight
+	mu.Unlock()
+	if peak < 2 {
+		t.Fatalf("expected concurrent upstream fan-out (maxInflight >= 2), got %d", peak)
+	}
+
+	app.WaitAIBackground()
+
+	mu.Lock()
+	callsAfterPrefetch := callSeq
+	mu.Unlock()
+	if callsAfterPrefetch != 6 {
+		t.Fatalf("expected 3 cold + 3 prefetched upstream calls = 6, got %d", callsAfterPrefetch)
+	}
+
+	// 2. 再次点击相同条件出题：应直接命中预生成缓存秒出（题干不与首批重复）
+	st, secondRes := doJSON(t, ts, "POST", "/api/parent/ai/quiz-generate", dadTok, map[string]any{
+		"age": 7, "difficulty": "normal", "count": 3,
+	})
+	if st != 200 {
+		t.Fatalf("second cached quiz-generate failed: %d %+v", st, secondRes)
+	}
+	if cached, _ := secondRes["cached"].(bool); !cached {
+		t.Fatalf("expected second request to hit prefetch cache (cached=true), got %+v", secondRes)
+	}
+	secondQs, _ := secondRes["questions"].([]any)
+	if len(secondQs) != 3 {
+		t.Fatalf("expected 3 cached questions, got %d", len(secondQs))
+	}
+	seenFirst := map[string]bool{}
+	for _, raw := range firstQs {
+		seenFirst[raw.(map[string]any)["question"].(string)] = true
+	}
+	for _, raw := range secondQs {
+		stem := raw.(map[string]any)["question"].(string)
+		if seenFirst[stem] {
+			t.Fatalf("cached second batch repeated stem from first batch: %s", stem)
+		}
+	}
+
+	app.WaitAIBackground()
+
+	// 3. 切换模型后，旧模型预生成缓存必须自动失效
+	if _, err := store.SaveAISettings(AISettingsInput{
+		Provider: pStr("qwen"),
+		Model:    pStr("qwen4-max"),
+	}); err != nil {
+		t.Fatalf("switch model failed: %v", err)
+	}
+	st, thirdRes := doJSON(t, ts, "POST", "/api/parent/ai/quiz-generate", dadTok, map[string]any{
+		"age": 7, "difficulty": "normal", "count": 3,
+	})
+	if st != 200 {
+		t.Fatalf("third quiz-generate after model switch failed: %d %+v", st, thirdRes)
+	}
+	if cached, _ := thirdRes["cached"].(bool); cached {
+		t.Fatalf("expected model switch to bypass stale prefetch cache, got cached=true")
 	}
 }

@@ -1709,6 +1709,7 @@ func (a *AppServer) handleParentAI(w http.ResponseWriter, r *http.Request, auth 
 	}
 
 	if m == http.MethodPost && p == "/api/parent/ai/quiz-generate" {
+		started := time.Now()
 		body, _ := readJSONMap(r, 0)
 		age := NormalizeAge(mapInt(body, "age", 7))
 		diff := NormalizeDifficulty(mapStr(body, "difficulty"))
@@ -1720,19 +1721,57 @@ func (a *AppServer) handleParentAI(w http.ResponseWriter, r *http.Request, auth 
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
-		qs, err := a.gemini.GenerateQuizQuestionsWithHistory(r.Context(), cfg, "fam:"+fid, age, diff, topic, count, exList)
-		if err != nil {
-			writeAIError(w, err)
-			return
+		scopeKey := "fam:" + fid
+		var qs []QuizQuestion
+		cached := false
+		if topic == "" && count >= 2 {
+			if pre, ok := a.gemini.PopPrefetchedQuiz(scopeKey, age, diff, cfg); ok && len(pre) > 0 {
+				qs = pre
+				cached = true
+			}
+		}
+		if !cached {
+			qs, err = a.gemini.GenerateQuizQuestionsWithHistory(r.Context(), cfg, scopeKey, age, diff, topic, count, exList)
+			if err != nil {
+				writeAIError(w, err)
+				return
+			}
+		}
+		if topic == "" && count >= 2 {
+			a.launchQuizPrefetch(scopeKey, age, diff, count)
 		}
 		writeJSON(w, 200, map[string]any{
-			"questions": qs,
-			"model":     cfg.Model,
+			"questions":  qs,
+			"model":      cfg.Model,
+			"cached":     cached,
+			"latency_ms": time.Since(started).Milliseconds(),
 		})
 		return
 	}
 
 	writeJSON(w, 404, map[string]string{"error": "接口不存在"})
+}
+
+// launchQuizPrefetch 异步预生成下一批 AI 题库缓存，让下一次点击直接秒出。
+func (a *AppServer) launchQuizPrefetch(scopeKey string, age int, diff string, count int) {
+	if a.gemini == nil || a.store == nil || count < 2 {
+		return
+	}
+	cfg, err := a.store.GetAISettings()
+	if err != nil || !IsGeminiReady(cfg) {
+		return
+	}
+	a.aiBgWg.Add(1)
+	go func() {
+		defer a.aiBgWg.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		defer cancel()
+		qs, err := a.gemini.GenerateQuizQuestionsWithHistory(ctx, cfg, scopeKey, age, diff, "", count, nil)
+		if err != nil || len(qs) == 0 {
+			return
+		}
+		a.gemini.StorePrefetchedQuiz(scopeKey, age, diff, cfg, qs)
+	}()
 }
 
 func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {

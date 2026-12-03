@@ -16,16 +16,33 @@ import (
 
 var ErrAINotConfigured = errors.New("后台尚未启用或配置 AI 模型 API Key，请先在管理员控制台「AI 模型配置」中设置")
 
+type quizPrefetchEntry struct {
+	Provider  string
+	Model     string
+	CreatedAt time.Time
+	Questions []QuizQuestion
+}
+
 type GeminiClient struct {
 	httpClient        *http.Client
 	quizHistMu        sync.Mutex
 	recentQuizByScope map[string][]string
+	prefetchByKey     map[string]quizPrefetchEntry
 }
 
 func NewGeminiClient() *GeminiClient {
+	tr := &http.Transport{
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+	}
 	return &GeminiClient{
-		httpClient:        &http.Client{Timeout: 60 * time.Second},
+		httpClient: &http.Client{
+			Timeout:   60 * time.Second,
+			Transport: tr,
+		},
 		recentQuizByScope: make(map[string][]string),
+		prefetchByKey:     make(map[string]quizPrefetchEntry),
 	}
 }
 
@@ -861,10 +878,143 @@ func (c *GeminiClient) snapshotAndRecordQuizHistory(scopeKey string, extraExclud
 			out = append(out, t)
 		}
 	}
-	if len(out) > 18 {
-		out = out[len(out)-18:]
+	if len(out) > 8 {
+		out = out[len(out)-8:]
+	}
+	for i, s := range out {
+		r := []rune(s)
+		if len(r) > 22 {
+			out[i] = string(r[:22])
+		}
 	}
 	return out
+}
+
+func quizPrefetchKey(scopeKey, ageGroup, diff string) string {
+	return scopeKey + "|" + ageGroup + "|" + diff
+}
+
+func (c *GeminiClient) PopPrefetchedQuiz(scopeKey string, age int, diff string, cfg AISettings) ([]QuizQuestion, bool) {
+	if scopeKey == "" {
+		return nil, false
+	}
+	ageGroup, _ := AgeGroupForAge(NormalizeAge(age))
+	key := quizPrefetchKey(scopeKey, ageGroup, NormalizeDifficulty(diff))
+	c.quizHistMu.Lock()
+	defer c.quizHistMu.Unlock()
+	ent, ok := c.prefetchByKey[key]
+	if !ok {
+		return nil, false
+	}
+	delete(c.prefetchByKey, key)
+	if ent.Provider != cfg.Provider || ent.Model != cfg.Model || time.Since(ent.CreatedAt) > 5*time.Minute || len(ent.Questions) == 0 {
+		return nil, false
+	}
+	return ent.Questions, true
+}
+
+func (c *GeminiClient) StorePrefetchedQuiz(scopeKey string, age int, diff string, cfg AISettings, qs []QuizQuestion) {
+	if scopeKey == "" || len(qs) == 0 {
+		return
+	}
+	ageGroup, _ := AgeGroupForAge(NormalizeAge(age))
+	key := quizPrefetchKey(scopeKey, ageGroup, NormalizeDifficulty(diff))
+	c.quizHistMu.Lock()
+	defer c.quizHistMu.Unlock()
+	if c.prefetchByKey == nil {
+		c.prefetchByKey = make(map[string]quizPrefetchEntry)
+	}
+	c.prefetchByKey[key] = quizPrefetchEntry{
+		Provider:  cfg.Provider,
+		Model:     cfg.Model,
+		CreatedAt: time.Now(),
+		Questions: qs,
+	}
+}
+
+func (c *GeminiClient) generateQuizBatchSingleCall(
+	ctx context.Context,
+	cfg AISettings,
+	age int,
+	ageGroup, ageLabel, diff string,
+	angleDirective string,
+	avoidList []string,
+	count int,
+	rngSeed int,
+) ([]QuizQuestion, error) {
+	avoidSection := ""
+	if len(avoidList) > 0 {
+		avoidSection = "\n避重题干：" + strings.Join(avoidList, "；")
+	}
+	maxTok := 360
+	if count > 1 {
+		maxTok = count * 360
+	}
+	prompt := fmt.Sprintf(`为%d岁(%s)%s级出%d道三选一趣味题(#%04d)。
+%s%s
+规则:
+1) 每题3选项,index 0为唯一正解,严禁超纲,避开老梗。
+2) 极简控制长度:题干<=26字,每选项<=10字,explain<=14字。
+3) 仅输出纯JSON:{"questions":[{"category":"分类","question":"题干","options":["正解","干扰1","干扰2"],"explain":"简短解析"}]}`,
+		age, ageLabel, DifficultyLabelZh(diff), count, rngSeed, angleDirective, avoidSection)
+
+	raw, _, err := c.completeWithTemp(
+		ctx,
+		cfg,
+		"小学全科出题老师，直接输出紧凑合法JSON，不要任何多余文字。",
+		prompt,
+		"",
+		maxTok,
+		0.95,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	cleaned := extractQuizJSON(raw)
+	var parsed aiQuizPayload
+	if strings.HasPrefix(cleaned, "[") {
+		if err := json.Unmarshal([]byte(cleaned), &parsed.Questions); err != nil {
+			return nil, fmt.Errorf("AI 生成题目数组格式异常，请重试：%w", err)
+		}
+	} else if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil {
+		return nil, fmt.Errorf("AI 生成题目格式异常，请重试：%w", err)
+	}
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	out := make([]QuizQuestion, 0, len(parsed.Questions))
+	for _, q := range parsed.Questions {
+		qt := strings.TrimSpace(q.Question)
+		if qt == "" || len(q.Options) < 3 {
+			continue
+		}
+		opts := []string{
+			strings.TrimSpace(q.Options[0]),
+			strings.TrimSpace(q.Options[1]),
+			strings.TrimSpace(q.Options[2]),
+		}
+		if opts[0] == "" || opts[1] == "" || opts[2] == "" {
+			continue
+		}
+		cat := nonEmpty(strings.TrimSpace(q.Category), "趣味思维")
+		item := QuizQuestion{
+			ID:         GenID("aiq_"),
+			Category:   cat,
+			AgeGroup:   ageGroup,
+			MinAge:     age,
+			MaxAge:     age,
+			Difficulty: diff,
+			Question:   qt,
+			Options:    opts,
+			AnswerIdx:  0,
+			Explain:    strings.TrimSpace(q.Explain),
+			IsOnline:   true,
+		}
+		out = append(out, shuffleQuestionOptions(rng, item))
+	}
+	if len(out) == 0 {
+		return nil, errors.New("未生成有效题目，请稍后重试")
+	}
+	return out, nil
 }
 
 func (c *GeminiClient) GenerateQuizQuestions(
@@ -913,85 +1063,67 @@ func (c *GeminiClient) GenerateQuizQuestionsWithHistory(
 		pickedAngles = pickedAngles[:count]
 	}
 
-	topicDirective := "以下几道题必须分别对应不同学科视角，做到题型、情境和知识点完全不同：\n"
-	for i, ang := range pickedAngles {
-		topicDirective += fmt.Sprintf("- 第 %d 题：%s\n", i+1, ang)
-	}
-	if strings.TrimSpace(topic) != "" {
-		topicDirective = fmt.Sprintf("指定主题：%s（请从不同侧面设计 %d 道完全不重样的小题）\n", strings.TrimSpace(topic), count)
-	}
-
 	recent := c.snapshotAndRecordQuizHistory(scopeKey, excludeQuestions, nil)
-	avoidSection := ""
-	if len(recent) > 0 {
-		avoidSection = "\n近期已出过的题目（严禁重复或仅改几个数字的套题）：\n- " + strings.Join(recent, "\n- ") + "\n"
-	}
 
-	prompt := fmt.Sprintf(`请为 %d 岁（%s）小朋友全新创作 %d 道「%s」难度的三选一趣味闯关题（随机创意编号 #%04d）。
-%s%s
-重要规则：
-1. 每道题严格 3 个选项，第 1 个选项（index 0）必须是唯一正确答案（后端会自动打乱），其余 2 个是合理干扰项。
-2. 严禁超纲（如 6~7 岁不能考乘除法与正式英语语法）；同时避免俗套老梗（如不要老出“静夜思作者是谁”）。
-3. 请尽量采用新颖有趣的生活故事或观察提问，各题之间在题干句式、数字、动物/物品和学科上都要尽量错开。
-4. 只输出如下合法 JSON，不要多余前后文字：
-{"questions":[{"category":"学科分类","question":"题干","options":["正确答案","干扰项1","干扰项2"],"explain":"一句话白话小解析"}]}`,
-		age, ageLabel, count, DifficultyLabelZh(diff), rng.Intn(9000)+1000, topicDirective, avoidSection)
-
-	raw, _, err := c.completeWithTemp(
-		ctx,
-		cfg,
-		"你是富有创意的中国小学全科教育出题老师（熟悉苏教/人教/译林进度）。每次都要构思与众不同、贴近孩子生活的新鲜题目，只输出纯 JSON。",
-		prompt,
-		"",
-		2400,
-		0.95,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	cleaned := extractQuizJSON(raw)
-	var parsed aiQuizPayload
-	if strings.HasPrefix(cleaned, "[") {
-		if err := json.Unmarshal([]byte(cleaned), &parsed.Questions); err != nil {
-			return nil, fmt.Errorf("AI 生成题目数组格式异常，请重试：%w", err)
+	// 单题或指定主题走单次调用；多题无指定主题走并发 1题×N 加速，墙钟耗时接近单题耗时
+	if count == 1 || strings.TrimSpace(topic) != "" || len(pickedAngles) <= 1 {
+		dir := "学科方向：" + strings.Join(pickedAngles, " / ")
+		if strings.TrimSpace(topic) != "" {
+			dir = "指定主题：" + strings.TrimSpace(topic)
 		}
-	} else if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil {
-		return nil, fmt.Errorf("AI 生成题目格式异常，请重试：%w", err)
+		out, err := c.generateQuizBatchSingleCall(ctx, cfg, age, ageGroup, ageLabel, diff, dir, recent, count, rng.Intn(9000)+1000)
+		if err != nil {
+			return nil, err
+		}
+		var stems []string
+		for _, q := range out {
+			stems = append(stems, q.Question)
+		}
+		c.snapshotAndRecordQuizHistory(scopeKey, nil, stems)
+		return out, nil
 	}
-	out := make([]QuizQuestion, 0, len(parsed.Questions))
-	newStems := make([]string, 0, len(parsed.Questions))
-	for _, q := range parsed.Questions {
-		qt := strings.TrimSpace(q.Question)
-		if qt == "" || len(q.Options) < 3 {
+
+	type slotRes struct {
+		qs  []QuizQuestion
+		err error
+	}
+	results := make([]slotRes, len(pickedAngles))
+	var wg sync.WaitGroup
+	baseSeed := rng.Intn(8000) + 1000
+	for idx, ang := range pickedAngles {
+		wg.Add(1)
+		go func(i int, angle string, seed int) {
+			defer wg.Done()
+			qs, err := c.generateQuizBatchSingleCall(ctx, cfg, age, ageGroup, ageLabel, diff, "聚焦方向："+angle, recent, 1, seed)
+			results[i] = slotRes{qs: qs, err: err}
+		}(idx, ang, baseSeed+idx*73)
+	}
+	wg.Wait()
+
+	out := make([]QuizQuestion, 0, len(pickedAngles))
+	seenStem := make(map[string]bool)
+	newStems := make([]string, 0, len(pickedAngles))
+	var firstErr error
+	for _, r := range results {
+		if r.err != nil {
+			if firstErr == nil {
+				firstErr = r.err
+			}
 			continue
 		}
-		opts := []string{
-			strings.TrimSpace(q.Options[0]),
-			strings.TrimSpace(q.Options[1]),
-			strings.TrimSpace(q.Options[2]),
+		for _, q := range r.qs {
+			if seenStem[q.Question] {
+				continue
+			}
+			seenStem[q.Question] = true
+			out = append(out, q)
+			newStems = append(newStems, q.Question)
 		}
-		if opts[0] == "" || opts[1] == "" || opts[2] == "" {
-			continue
-		}
-		cat := nonEmpty(strings.TrimSpace(q.Category), "趣味思维")
-		item := QuizQuestion{
-			ID:         GenID("aiq_"),
-			Category:   cat,
-			AgeGroup:   ageGroup,
-			MinAge:     age,
-			MaxAge:     age,
-			Difficulty: diff,
-			Question:   qt,
-			Options:    opts,
-			AnswerIdx:  0,
-			Explain:    strings.TrimSpace(q.Explain),
-			IsOnline:   true,
-		}
-		out = append(out, shuffleQuestionOptions(rng, item))
-		newStems = append(newStems, qt)
 	}
 	if len(out) == 0 {
+		if firstErr != nil {
+			return nil, firstErr
+		}
 		return nil, errors.New("未生成有效题目，请稍后重试")
 	}
 	c.snapshotAndRecordQuizHistory(scopeKey, nil, newStems)

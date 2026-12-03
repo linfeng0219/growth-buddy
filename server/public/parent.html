@@ -2562,8 +2562,9 @@
         if(q&&q.question) recentAiQuizStems.push(q.question);
       });
       if(recentAiQuizStems.length>18) recentAiQuizStems=recentAiQuizStems.slice(-18);
+      var speedTag=(res.cached?"⚡ 预生成秒出":"并行直出")+(typeof res.latency_ms==="number"?" · "+(res.latency_ms/1000).toFixed(2)+"s":"");
       $id("qMsg").className="msg";
-      $id("qMsg").textContent="✨ AI 已按 "+age+" 岁 · "+quizDiffLabel(diff)+" 生成 "+list.length+" 道新题（"+(res.model||"AI")+"）";
+      $id("qMsg").textContent="✨ AI 已按 "+age+" 岁 · "+quizDiffLabel(diff)+" 生成 "+list.length+" 道新题（"+(res.model||"AI")+" · "+speedTag+"）";
       $id("questionList").innerHTML=list.map(function(q){
         return '<div style="display:flex;justify-content:space-between;align-items:flex-start;padding:8px 0;border-bottom:1px dashed #e5dfd3;gap:8px">'
           +'<div style="font-size:13px;line-height:1.5"><b>['+GBArt.esc(q.category)+']</b> '+GBArt.esc(q.question)+' <span style="color:#2f6b4f;font-size:12px">（答案：'+GBArt.esc((q.options&&q.options[q.answer_idx])||"")+'）</span>'
