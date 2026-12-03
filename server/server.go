@@ -1524,12 +1524,13 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 		}
 		count := mapInt(body, "count", 3)
 		topic := mapStr(body, "topic")
+		exList, _ := mapStrSlice(body, "excludeQuestions")
 		cfg, err := a.store.GetAISettings()
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
-		qs, err := a.gemini.GenerateQuizQuestions(r.Context(), cfg, age, diff, topic, count)
+		qs, err := a.gemini.GenerateQuizQuestionsWithHistory(r.Context(), cfg, "child:"+childID, age, diff, topic, count, exList)
 		if err != nil {
 			writeAIError(w, err)
 			return
@@ -1713,12 +1714,13 @@ func (a *AppServer) handleParentAI(w http.ResponseWriter, r *http.Request, auth 
 		diff := NormalizeDifficulty(mapStr(body, "difficulty"))
 		topic := mapStr(body, "topic")
 		count := mapInt(body, "count", 3)
+		exList, _ := mapStrSlice(body, "excludeQuestions")
 		cfg, err := a.store.GetAISettings()
 		if err != nil {
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
-		qs, err := a.gemini.GenerateQuizQuestions(r.Context(), cfg, age, diff, topic, count)
+		qs, err := a.gemini.GenerateQuizQuestionsWithHistory(r.Context(), cfg, "fam:"+fid, age, diff, topic, count, exList)
 		if err != nil {
 			writeAIError(w, err)
 			return

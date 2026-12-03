@@ -289,7 +289,7 @@ func TestGeminiBusinessFlowsAndGracefulFallbacks(t *testing.T) {
 			replyText = `{"summary":"乐乐这段时间按时完成练字并主动拍照留证，学习习惯稳步提升！","suggested_title":"🌟 认真小标兵","suggested_letter":"乐乐，今天看你的练字照片真开心，每一笔都写得好认真，继续保持哦！"}`
 		case strings.Contains(sys, "亲子沟通"):
 			replyText = `{"title":"💌 爸爸的点赞信","content":"乐乐今天写作业特别专心，爸爸为你鼓掌！"}`
-		case strings.Contains(sys, "少儿教育出题专家"):
+		case strings.Contains(sys, "出题老师") || strings.Contains(sys, "少儿教育出题专家"):
 			replyText = `{"questions":[{"category":"趣味思维","question":"12 比 7 多几？","options":["5","4","6"],"explain":"12-7=5"}]}`
 		case strings.Contains(sys, "趣味小老师"):
 			replyText = "把 3 个苹果和 5 个苹果合在一起数，一共就是 8 个呀！"
@@ -522,8 +522,12 @@ func TestMultiProviderOpenAICompatibleAndPerProviderIsolation(t *testing.T) {
 			answer = `{"looks_good":true,"comment":"通义千问看出这道口算写得整洁又准确！","suggestion":"继续每天保持专注练一练"}`
 		case strings.Contains(rawStr, "家庭教育顾问"):
 			answer = `{"summary":"糯米今天完成了口算练习并认真拍照打卡，专注力棒棒的！","suggested_title":"🌟 口算进步赞","suggested_letter":"糯米今天自己完成了口算练习，妈妈为你点赞！"}`
-		case strings.Contains(rawStr, "少儿教育出题专家"):
-			answer = "```json\n" + `[{"category":"数学","question":"9 + 6 = ?","options":["15","14","16"],"explain":"9+6=15"}]` + "\n```"
+		case strings.Contains(rawStr, "教育出题老师"):
+			if strings.Contains(rawStr, "9 + 6 = ?") {
+				answer = `{"questions":[{"category":"科学百科","question":"晴天太阳下，什么时候人影最短？","options":["中午","早晨","傍晚"],"explain":"中午太阳最高，影子最短"}]}`
+			} else {
+				answer = "```json\n" + `[{"category":"数学","question":"9 + 6 = ?","options":["15","14","16"],"explain":"9+6=15"}]` + "\n```"
+			}
 		case strings.Contains(rawStr, "住在「成长小伙伴」"):
 			answer = "咕噜咕噜~ 小主人完成口算啦，小元气给你加油！"
 		}
@@ -618,5 +622,16 @@ func TestMultiProviderOpenAICompatibleAndPerProviderIsolation(t *testing.T) {
 	})
 	if st != 200 || len(bareArrQuiz["questions"].([]any)) != 1 {
 		t.Fatalf("expected bare-array JSON quiz parse to succeed, got %d %+v", st, bareArrQuiz)
+	}
+	// 连续第二次出题，后端应自动把上一题纳入避重提示，避免相似重复
+	st, secondQuiz := doJSON(t, ts, "POST", "/api/parent/ai/quiz-generate", momTok, map[string]any{
+		"age": 7, "difficulty": "normal", "count": 1,
+	})
+	if st != 200 {
+		t.Fatalf("second quiz-generate failed: %d %+v", st, secondQuiz)
+	}
+	qs2 := secondQuiz["questions"].([]any)
+	if len(qs2) != 1 || qs2[0].(map[string]any)["question"] != "晴天太阳下，什么时候人影最短？" || qs2[0].(map[string]any)["explain"] == "" {
+		t.Fatalf("expected second call to receive avoid history and return distinct question with explain, got %+v", secondQuiz)
 	}
 }

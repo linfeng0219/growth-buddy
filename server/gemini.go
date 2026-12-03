@@ -10,18 +10,22 @@ import (
 	"math/rand"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
 var ErrAINotConfigured = errors.New("后台尚未启用或配置 AI 模型 API Key，请先在管理员控制台「AI 模型配置」中设置")
 
 type GeminiClient struct {
-	httpClient *http.Client
+	httpClient        *http.Client
+	quizHistMu        sync.Mutex
+	recentQuizByScope map[string][]string
 }
 
 func NewGeminiClient() *GeminiClient {
 	return &GeminiClient{
-		httpClient: &http.Client{Timeout: 60 * time.Second},
+		httpClient:        &http.Client{Timeout: 60 * time.Second},
+		recentQuizByScope: make(map[string][]string),
 	}
 }
 
@@ -151,6 +155,18 @@ func (c *GeminiClient) complete(
 	photoDataURL string,
 	maxTokens int,
 ) (string, int64, error) {
+	return c.completeWithTemp(ctx, cfg, systemPrompt, promptText, photoDataURL, maxTokens, 0.7)
+}
+
+func (c *GeminiClient) completeWithTemp(
+	ctx context.Context,
+	cfg AISettings,
+	systemPrompt string,
+	promptText string,
+	photoDataURL string,
+	maxTokens int,
+	temperature float64,
+) (string, int64, error) {
 	if !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
 		return "", 0, ErrAINotConfigured
 	}
@@ -160,7 +176,7 @@ func (c *GeminiClient) complete(
 		defer cancel()
 	}
 	if cfg.Protocol == "openai" {
-		return c.callOpenAIChat(ctx, cfg, systemPrompt, promptText, photoDataURL, maxTokens)
+		return c.callOpenAIChat(ctx, cfg, systemPrompt, promptText, photoDataURL, maxTokens, temperature)
 	}
 	var input any = promptText
 	if strings.TrimSpace(photoDataURL) != "" {
@@ -183,6 +199,7 @@ func (c *GeminiClient) callOpenAIChat(
 	promptText string,
 	photoDataURL string,
 	maxTokens int,
+	temperature float64,
 ) (string, int64, error) {
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
@@ -210,11 +227,14 @@ func (c *GeminiClient) callOpenAIChat(
 	}
 	msgs = append(msgs, openAIChatMessage{Role: "user", Content: userContent})
 
+	if temperature <= 0 {
+		temperature = 0.7
+	}
 	reqBody := openAIChatRequest{
 		Model:       model,
 		Messages:    msgs,
 		MaxTokens:   maxTokens,
-		Temperature: 0.7,
+		Temperature: temperature,
 	}
 	// 百炼 Qwen3/Qwen4 系列混合思考模型在非流式模式下默认开启思考，容易耗时过长或挤占 JSON 输出预算；
 	// 在本系统的实时交互/结构化出题场景显式关闭深度思考，响应更快更稳定。
@@ -761,6 +781,92 @@ type aiQuizPayload struct {
 	} `json:"questions"`
 }
 
+func quizDiversityAngles(age int, diff string) []string {
+	switch {
+	case age <= 5:
+		return []string{
+			"趣味思维：图形/颜色/大小排序找不同",
+			"数学启蒙：10以内生活数数或分水果",
+			"科学百科：常见小动物的叫声、食物或习性",
+			"好习惯与安全：交通信号、刷牙洗脸或礼貌用语",
+			"语文儿歌：常见水果蔬菜谜语或反义词（如高-矮/大-小）",
+			"生活常识：认识四季天气或日常物品用途",
+		}
+	case age <= 7:
+		return []string{
+			"语文：汉字偏旁部首含义（如三点水/草字头/木字旁）或量词/反义词搭配",
+			"语文古诗：小学一年级常见古诗接龙或情景理解（避开静夜思）",
+			"数学速算：20~100以内加减生活情景题（购物找零、排队几人、整点半点钟表）",
+			"科学百科：常见植物生长、昆虫特点或水的结冰/蒸发/影子小常识",
+			"趣味思维：低龄生活谜语、图形对称/找规律或礼貌安全小判断",
+			"英语启蒙：颜色、数字、动物或水果基础日常词汇（仅进阶难度偶出）",
+		}
+	case age == 8:
+		return []string{
+			"数学：表内乘除法生活应用（分糖果/平均分、米与厘米换算）",
+			"语文：成语近反义词、部首查字法或唐宋古诗意象理解",
+			"科学百科：指南针/磁铁、动物过冬方式或植物传播种子",
+			"趣味思维：简单时间间隔推算、年龄差或推理小故事",
+			"生活百科：健康饮食营养、用电交通安全或中国传统节日习俗",
+			"英语起步：基础文具、家庭成员或问候日常句型",
+		}
+	case age <= 10:
+		return []string{
+			"数学：多位数乘除应用、长方形正方形周长面积或植树/周期规律问题",
+			"语文：古诗名句赏析（诗人与朝代/含义）或常见成语典故",
+			"科学百科：地球自转公转、光合作用、声音传播或物态变化",
+			"英语：译林版三四年级常见学校物品、星期季节或情景问答",
+			"地理人文：中国著名山河城市别称、四大发明或传统文化常识",
+			"趣味思维：简单逻辑推理、火柴棍/数列找规律或统筹省时问题",
+		}
+	default:
+		return []string{
+			"数学拓展：鸡兔同笼、行程追及、圆周长面积或数列规律",
+			"语文文学：四大名著典故、古文名篇作者或修辞手法判断",
+			"科学原理：光速声速、大气成分、人体消化系统或太阳系行星",
+			"英语语法：固定短语搭配、时态介词或英语谚语",
+			"地理历史：我国重要河流山脉或古代科技历史成就",
+			"逻辑推理：真假话判断、排列组合入门或策略博弈趣题",
+		}
+	}
+}
+
+func (c *GeminiClient) snapshotAndRecordQuizHistory(scopeKey string, extraExclude []string, newlyGenerated []string) []string {
+	c.quizHistMu.Lock()
+	defer c.quizHistMu.Unlock()
+	if c.recentQuizByScope == nil {
+		c.recentQuizByScope = make(map[string][]string)
+	}
+	if len(newlyGenerated) > 0 && scopeKey != "" {
+		cur := append(c.recentQuizByScope[scopeKey], newlyGenerated...)
+		if len(cur) > 18 {
+			cur = cur[len(cur)-18:]
+		}
+		c.recentQuizByScope[scopeKey] = cur
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, s := range c.recentQuizByScope[scopeKey] {
+		t := strings.TrimSpace(s)
+		if t != "" && !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	for _, s := range extraExclude {
+		t := strings.TrimSpace(s)
+		if t != "" && !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	if len(out) > 18 {
+		out = out[len(out)-18:]
+	}
+	return out
+}
+
 func (c *GeminiClient) GenerateQuizQuestions(
 	ctx context.Context,
 	cfg AISettings,
@@ -769,33 +875,76 @@ func (c *GeminiClient) GenerateQuizQuestions(
 	topic string,
 	count int,
 ) ([]QuizQuestion, error) {
+	return c.GenerateQuizQuestionsWithHistory(ctx, cfg, "", age, difficulty, topic, count, nil)
+}
+
+func (c *GeminiClient) GenerateQuizQuestionsWithHistory(
+	ctx context.Context,
+	cfg AISettings,
+	scopeKey string,
+	age int,
+	difficulty string,
+	topic string,
+	count int,
+	excludeQuestions []string,
+) ([]QuizQuestion, error) {
 	age = NormalizeAge(age)
 	diff := NormalizeDifficulty(difficulty)
 	if count <= 0 || count > 6 {
 		count = 3
 	}
 	ageGroup, ageLabel := AgeGroupForAge(age)
-	topicHint := "综合语文、数学、科学百科、英语或趣味思维"
-	if strings.TrimSpace(topic) != "" {
-		topicHint = strings.TrimSpace(topic)
-	}
-	prompt := fmt.Sprintf(`请为 %s 岁（%s）小朋友创作 %d 道「%s」难度的三选一趣味闯关题。
-出题主题：%s
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 
+	angles := append([]string(nil), quizDiversityAngles(age, diff)...)
+	if diff != "hard" && age <= 7 {
+		// 简单/适中且 7 岁以下过滤掉英语专场角度，贴合课程进度
+		filtered := angles[:0]
+		for _, a := range angles {
+			if !strings.HasPrefix(a, "英语") {
+				filtered = append(filtered, a)
+			}
+		}
+		angles = filtered
+	}
+	shuffleQuizSliceStrings(rng, angles)
+	pickedAngles := angles
+	if len(pickedAngles) > count {
+		pickedAngles = pickedAngles[:count]
+	}
+
+	topicDirective := "以下几道题必须分别对应不同学科视角，做到题型、情境和知识点完全不同：\n"
+	for i, ang := range pickedAngles {
+		topicDirective += fmt.Sprintf("- 第 %d 题：%s\n", i+1, ang)
+	}
+	if strings.TrimSpace(topic) != "" {
+		topicDirective = fmt.Sprintf("指定主题：%s（请从不同侧面设计 %d 道完全不重样的小题）\n", strings.TrimSpace(topic), count)
+	}
+
+	recent := c.snapshotAndRecordQuizHistory(scopeKey, excludeQuestions, nil)
+	avoidSection := ""
+	if len(recent) > 0 {
+		avoidSection = "\n近期已出过的题目（严禁重复或仅改几个数字的套题）：\n- " + strings.Join(recent, "\n- ") + "\n"
+	}
+
+	prompt := fmt.Sprintf(`请为 %d 岁（%s）小朋友全新创作 %d 道「%s」难度的三选一趣味闯关题（随机创意编号 #%04d）。
+%s%s
 重要规则：
 1. 每道题严格 3 个选项，第 1 个选项（index 0）必须是唯一正确答案（后端会自动打乱），其余 2 个是合理干扰项。
-2. 严禁超纲（如 6~7 岁不能考乘除法）。
-3. 严格输出如下 JSON：
-{"questions":[{"category":"数学/语文/科学百科/英语/趣味思维","question":"题干","options":["正确答案","干扰项1","干扰项2"],"explain":"一句话解析"}]}`,
-		fmt.Sprintf("%d", age), ageLabel, count, DifficultyLabelZh(diff), topicHint)
+2. 严禁超纲（如 6~7 岁不能考乘除法与正式英语语法）；同时避免俗套老梗（如不要老出“静夜思作者是谁”）。
+3. 请尽量采用新颖有趣的生活故事或观察提问，各题之间在题干句式、数字、动物/物品和学科上都要尽量错开。
+4. 只输出如下合法 JSON，不要多余前后文字：
+{"questions":[{"category":"学科分类","question":"题干","options":["正确答案","干扰项1","干扰项2"],"explain":"一句话白话小解析"}]}`,
+		age, ageLabel, count, DifficultyLabelZh(diff), rng.Intn(9000)+1000, topicDirective, avoidSection)
 
-	raw, _, err := c.complete(
+	raw, _, err := c.completeWithTemp(
 		ctx,
 		cfg,
-		"你是熟悉中国小学课程标准（苏教/人教/译林）的少儿教育出题专家。请只输出纯 JSON，不要包含 Markdown 代码块或任何解释。",
+		"你是富有创意的中国小学全科教育出题老师（熟悉苏教/人教/译林进度）。每次都要构思与众不同、贴近孩子生活的新鲜题目，只输出纯 JSON。",
 		prompt,
 		"",
 		2400,
+		0.95,
 	)
 	if err != nil {
 		return nil, err
@@ -810,8 +959,8 @@ func (c *GeminiClient) GenerateQuizQuestions(
 	} else if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil {
 		return nil, fmt.Errorf("AI 生成题目格式异常，请重试：%w", err)
 	}
-	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 	out := make([]QuizQuestion, 0, len(parsed.Questions))
+	newStems := make([]string, 0, len(parsed.Questions))
 	for _, q := range parsed.Questions {
 		qt := strings.TrimSpace(q.Question)
 		if qt == "" || len(q.Options) < 3 {
@@ -836,12 +985,22 @@ func (c *GeminiClient) GenerateQuizQuestions(
 			Question:   qt,
 			Options:    opts,
 			AnswerIdx:  0,
+			Explain:    strings.TrimSpace(q.Explain),
 			IsOnline:   true,
 		}
 		out = append(out, shuffleQuestionOptions(rng, item))
+		newStems = append(newStems, qt)
 	}
 	if len(out) == 0 {
 		return nil, errors.New("未生成有效题目，请稍后重试")
 	}
+	c.snapshotAndRecordQuizHistory(scopeKey, nil, newStems)
 	return out, nil
+}
+
+func shuffleQuizSliceStrings(rng *rand.Rand, s []string) {
+	for i := len(s) - 1; i > 0; i-- {
+		j := rng.Intn(i + 1)
+		s[i], s[j] = s[j], s[i]
+	}
 }

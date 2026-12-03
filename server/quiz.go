@@ -26,6 +26,7 @@ type QuizQuestion struct {
 	Question   string   `json:"question"`
 	Options    []string `json:"options"`
 	AnswerIdx  int      `json:"answer_idx"`
+	Explain    string   `json:"explain,omitempty"`
 	IsOnline   bool     `json:"is_online,omitempty"`
 }
 
