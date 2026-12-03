@@ -1330,13 +1330,15 @@
     opts.headers=Object.assign({"Content-Type":"application/json"},opts.headers||{});
     if(token()) opts.headers["Authorization"]="Bearer "+token();
     var r=await fetch(path,opts);
-    var d=await r.json();
+    var txt=await r.text();
+    var d={};
+    try{d=txt?JSON.parse(txt):{};}catch(_){d={};}
     if(r.status===401||r.status===403){
       localStorage.removeItem("gb_parent_token");
       showAuth();
       throw new Error(d.error||"请重新登录家长账号");
     }
-    if(!r.ok) throw new Error(d.error||"操作失败");
+    if(!r.ok) throw new Error(d.error||("请求失败（HTTP "+r.status+"）"));
     return d;
   }
 
@@ -2545,11 +2547,14 @@
   $id("btnAiQuizGen").addEventListener("click",async function(){
     var btn=this;btn.disabled=true;
     var orig=btn.textContent;btn.textContent="⏳ 出题中...";
+    $id("qMsg").className="msg";
+    $id("qMsg").textContent="正在调用 AI 生成题目，请稍候...";
     try{
       var age=parseInt($id("qFilterAge").value||"7",10)||7;
       var diff=$id("qFilterDiff").value||"normal";
       var res=await api("/api/parent/ai/quiz-generate",{method:"POST",body:JSON.stringify({age:age,difficulty:diff,count:3})});
       var list=res.questions||[];
+      $id("qMsg").className="msg";
       $id("qMsg").textContent="✨ AI 已按 "+age+" 岁 · "+quizDiffLabel(diff)+" 生成 "+list.length+" 道新题（"+(res.model||"AI")+"）";
       $id("questionList").innerHTML=list.map(function(q){
         return '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px dashed #e5dfd3;gap:8px">'
@@ -2557,7 +2562,9 @@
           +'<span style="font-size:11px;color:#b8621b;background:#fff4e5;padding:2px 7px;border-radius:999px;white-space:nowrap">✨ AI 出题</span></div>';
       }).join("");
     }catch(e){
-      note("qMsg",e.message,true);
+      clearTimeout($id("qMsg")._t);
+      $id("qMsg").className="msg err";
+      $id("qMsg").textContent="AI 出题失败："+(e.message||"未知错误");
     }finally{
       btn.disabled=false;btn.textContent=orig;
     }

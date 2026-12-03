@@ -21,7 +21,7 @@ type GeminiClient struct {
 
 func NewGeminiClient() *GeminiClient {
 	return &GeminiClient{
-		httpClient: &http.Client{Timeout: 35 * time.Second},
+		httpClient: &http.Client{Timeout: 60 * time.Second},
 	}
 }
 
@@ -71,10 +71,11 @@ type geminiAPIErrorEnvelope struct {
 }
 
 type openAIChatRequest struct {
-	Model       string              `json:"model"`
-	Messages    []openAIChatMessage `json:"messages"`
-	MaxTokens   int                 `json:"max_tokens,omitempty"`
-	Temperature float64             `json:"temperature,omitempty"`
+	Model          string              `json:"model"`
+	Messages       []openAIChatMessage `json:"messages"`
+	MaxTokens      int                 `json:"max_tokens,omitempty"`
+	Temperature    float64             `json:"temperature,omitempty"`
+	EnableThinking *bool               `json:"enable_thinking,omitempty"`
 }
 
 type openAIChatMessage struct {
@@ -95,7 +96,8 @@ type openAIContentPart struct {
 type openAIChatResponse struct {
 	Choices []struct {
 		Message struct {
-			Content any `json:"content"`
+			Content          any    `json:"content"`
+			ReasoningContent string `json:"reasoning_content"`
 		} `json:"message"`
 	} `json:"choices"`
 	Error *struct {
@@ -154,7 +156,7 @@ func (c *GeminiClient) complete(
 	}
 	if ctx == nil {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel = context.WithTimeout(context.Background(), 55*time.Second)
 		defer cancel()
 	}
 	if cfg.Protocol == "openai" {
@@ -214,6 +216,12 @@ func (c *GeminiClient) callOpenAIChat(
 		MaxTokens:   maxTokens,
 		Temperature: 0.7,
 	}
+	// 百炼 Qwen3/Qwen3.5 系列混合思考模型在非流式模式下默认开启思考，容易耗时过长或挤占 JSON 输出预算；
+	// 在本系统的实时交互/结构化出题场景显式关闭深度思考，响应更快更稳定。
+	if cfg.Provider == "qwen" && strings.HasPrefix(strings.ToLower(model), "qwen3") {
+		f := false
+		reqBody.EnableThinking = &f
+	}
 	payload, err := json.Marshal(reqBody)
 	if err != nil {
 		return "", 0, err
@@ -267,6 +275,9 @@ func (c *GeminiClient) callOpenAIChat(
 	}
 	text := parseOpenAIMessageText(parsed.Choices[0].Message.Content)
 	if text == "" {
+		if strings.TrimSpace(parsed.Choices[0].Message.ReasoningContent) != "" {
+			return "", latencyMs, errors.New("所选思考模型仅输出了推理过程而未返回正式内容，建议切换为非思考模型（如 qwen-vl-plus / qwen-plus-latest / glm-4v-flash）")
+		}
 		return "", latencyMs, errors.New("AI 返回文本为空，请检查所选模型是否支持该输入")
 	}
 	return text, latencyMs, nil
@@ -310,7 +321,7 @@ func (c *GeminiClient) createInteraction(
 
 	if ctx == nil {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel = context.WithTimeout(context.Background(), 55*time.Second)
 		defer cancel()
 	}
 
@@ -372,6 +383,16 @@ func (c *GeminiClient) createInteraction(
 }
 
 func extractJSONObject(raw string) string {
+	s := stripMarkdownFence(raw)
+	start := strings.IndexByte(s, '{')
+	end := strings.LastIndexByte(s, '}')
+	if start >= 0 && end > start {
+		return s[start : end+1]
+	}
+	return s
+}
+
+func stripMarkdownFence(raw string) string {
 	s := strings.TrimSpace(raw)
 	if idx := strings.Index(s, "```"); idx >= 0 {
 		rest := s[idx+3:]
@@ -379,15 +400,25 @@ func extractJSONObject(raw string) string {
 			rest = rest[nl+1:]
 		}
 		if end := strings.LastIndex(rest, "```"); end >= 0 {
-			s = strings.TrimSpace(rest[:end])
+			return strings.TrimSpace(rest[:end])
 		}
 	}
-	start := strings.IndexByte(s, '{')
-	end := strings.LastIndexByte(s, '}')
-	if start >= 0 && end > start {
-		return s[start : end+1]
-	}
 	return s
+}
+
+func extractQuizJSON(raw string) string {
+	s := stripMarkdownFence(raw)
+	objStart := strings.IndexByte(s, '{')
+	arrStart := strings.Index(s, "[{")
+	if arrStart < 0 {
+		arrStart = strings.Index(s, "[\n")
+	}
+	if arrStart >= 0 && (objStart < 0 || arrStart < objStart) {
+		if arrEnd := strings.LastIndexByte(s, ']'); arrEnd > arrStart {
+			return s[arrStart : arrEnd+1]
+		}
+	}
+	return extractJSONObject(s)
 }
 
 func splitDataURLForGemini(raw string) (mimeType string, b64Data string, ok bool) {
@@ -760,17 +791,22 @@ func (c *GeminiClient) GenerateQuizQuestions(
 	raw, _, err := c.complete(
 		ctx,
 		cfg,
-		"你是熟悉中国小学课程标准（苏教/人教/译林）的少儿教育出题专家。请严格输出合法 JSON。",
+		"你是熟悉中国小学课程标准（苏教/人教/译林）的少儿教育出题专家。请只输出纯 JSON，不要包含 Markdown 代码块或任何解释。",
 		prompt,
 		"",
-		900,
+		2400,
 	)
 	if err != nil {
 		return nil, err
 	}
 
+	cleaned := extractQuizJSON(raw)
 	var parsed aiQuizPayload
-	if err := json.Unmarshal([]byte(extractJSONObject(raw)), &parsed); err != nil {
+	if strings.HasPrefix(cleaned, "[") {
+		if err := json.Unmarshal([]byte(cleaned), &parsed.Questions); err != nil {
+			return nil, fmt.Errorf("AI 生成题目数组格式异常，请重试：%w", err)
+		}
+	} else if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil {
 		return nil, fmt.Errorf("AI 生成题目格式异常，请重试：%w", err)
 	}
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))

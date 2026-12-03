@@ -522,6 +522,8 @@ func TestMultiProviderOpenAICompatibleAndPerProviderIsolation(t *testing.T) {
 			answer = `{"looks_good":true,"comment":"通义千问看出这道口算写得整洁又准确！","suggestion":"继续每天保持专注练一练"}`
 		case strings.Contains(rawStr, "家庭教育顾问"):
 			answer = `{"summary":"糯米今天完成了口算练习并认真拍照打卡，专注力棒棒的！","suggested_title":"🌟 口算进步赞","suggested_letter":"糯米今天自己完成了口算练习，妈妈为你点赞！"}`
+		case strings.Contains(rawStr, "少儿教育出题专家"):
+			answer = "```json\n" + `[{"category":"数学","question":"9 + 6 = ?","options":["15","14","16"],"explain":"9+6=15"}]` + "\n```"
 		case strings.Contains(rawStr, "住在「成长小伙伴」"):
 			answer = "咕噜咕噜~ 小主人完成口算啦，小元气给你加油！"
 		}
@@ -609,5 +611,12 @@ func TestMultiProviderOpenAICompatibleAndPerProviderIsolation(t *testing.T) {
 	st, petRes := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "完成啦"})
 	if st != 200 || petRes["ai_generated"] != true || !strings.Contains(petRes["reply"].(string), "小元气") {
 		t.Fatalf("openai pet-talk failed: %d %+v", st, petRes)
+	}
+
+	st, bareArrQuiz := doJSON(t, ts, "POST", "/api/parent/ai/quiz-generate", momTok, map[string]any{
+		"age": 7, "difficulty": "normal", "count": 1,
+	})
+	if st != 200 || len(bareArrQuiz["questions"].([]any)) != 1 {
+		t.Fatalf("expected bare-array JSON quiz parse to succeed, got %d %+v", st, bareArrQuiz)
 	}
 }
