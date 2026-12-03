@@ -85,6 +85,7 @@
     <div class="tabs" style="margin:0 0 14px">
       <button id="tabFamilies" class="on">🏠 家庭与用户管理</button>
       <button id="tabReleases">📱 App 远程升级发布</button>
+      <button id="tabAI">🤖 AI 模型配置</button>
     </div>
     <div class="msg" id="globalMsg"></div>
 
@@ -148,6 +149,77 @@
           </div>
         </div>
         <div id="releasesContainer"></div>
+      </div>
+    </div>
+
+    <div id="secAI" style="display:none">
+      <div class="panel" style="margin-bottom:14px">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+          <div>
+            <h3 style="font-family:var(--serif);margin:0 0 4px">🤖 Gemini AI 接口配置</h3>
+            <p style="font-size:12.5px;color:var(--muted);margin:0">
+              统一接入家长端成长总结、写信润色、打卡照片智能点评，以及儿童端萌宠陪伴对话与趣味出题。密钥仅存于服务端 SQLite，前端绝不回传明文。
+            </p>
+          </div>
+          <span class="tag gray" id="aiStatusBadge">未检测</span>
+        </div>
+
+        <div style="background:#fbf8f2;border:1px solid var(--hair);border-radius:12px;padding:10px 12px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:600;cursor:pointer;margin:0">
+            <input type="checkbox" id="aiEnabled" style="width:auto">
+            <span>启用全平台 Gemini AI 功能</span>
+          </label>
+          <span id="aiKeyMeta" style="font-size:12px;color:var(--muted)">密钥来源：尚未配置</span>
+        </div>
+
+        <div class="row2">
+          <div class="field">
+            <label>Gemini API Key <span id="aiMaskedHint" style="font-weight:400;color:var(--muted)"></span></label>
+            <div style="display:flex;gap:6px;align-items:center">
+              <input type="password" id="aiApiKey" autocomplete="off" placeholder="输入 AIza... 开头的密钥（留空则保持当前已存密钥）" style="flex:1;min-width:0">
+              <button type="button" class="sm danger" id="btnClearAiKey" style="display:none;white-space:nowrap">清除密钥</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>推理模型（Interactions API v1）</label>
+            <select id="aiModel">
+              <option value="gemini-4-hydrogen">Gemini 4 Hydrogen（快速轻量 · 推荐默认）</option>
+              <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite（高并发低延迟）</option>
+              <option value="gemini-4-argon">Gemini 4 Argon（均衡推理）</option>
+              <option value="gemini-4-carbon">Gemini 4 Carbon（深度复杂推理）</option>
+              <option value="__custom__">✏️ 自定义模型 ID...</option>
+            </select>
+            <input type="text" id="aiModelCustom" placeholder="输入自定义模型 ID，例如 gemini-4-hydrogen" style="display:none;margin-top:6px">
+          </div>
+        </div>
+
+        <div class="field">
+          <label>API 接口根地址 Base URL（支持反向代理 / 中转域名，默认官方直连）</label>
+          <input type="text" id="aiBaseUrl" placeholder="https://generativelanguage.googleapis.com">
+          <div class="quick-chips">
+            <button type="button" class="qchip" data-qtarget="aiBaseUrl" data-qval="https://generativelanguage.googleapis.com">官方直连（generativelanguage.googleapis.com）</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>全局附加教育语气设定（可选，留空使用系统内置儿童/亲子提示词）</label>
+          <textarea id="aiSystemPrompt" rows="2" maxlength="600" placeholder="例如：家有小学二年级男宝，点评时多肯定专注力与书写细节，少讲大道理"></textarea>
+        </div>
+
+        <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:8px">
+          <button type="button" id="btnTestAI">🧪 测试连通性</button>
+          <button type="button" class="primary" id="btnSaveAI">💾 保存 AI 配置</button>
+        </div>
+        <div class="msg" id="aiMsg"></div>
+      </div>
+
+      <div class="panel">
+        <div class="sub-head" style="margin-bottom:8px"><span>✨ 已集成业务场景</span></div>
+        <div style="font-size:12.5px;color:var(--ink-soft);line-height:1.8">
+          • <strong>家长端 · 成长记录页</strong>：「✨ AI 成长总结」自动汇总所选周期表现并草拟表扬信；儿童拍照打卡后后台自动异步点评并在照片墙与预览弹窗展示，也可手动触发 AI 重评。<br>
+          • <strong>家长端 · 写信 & 题库</strong>：写信支持「✨ AI 帮写 / 润色」，在线分级题库支持按孩子年龄段「✨ AI 出题测试」。<br>
+          • <strong>儿童端 · 萌宠对话 & 错题解析</strong>：提供个性化萌宠互动对话与题目白话解析接口，未配置或网络不通时自动降级本地温暖文案，不影响正常打卡。
+        </div>
       </div>
     </div>
   </div>
@@ -700,16 +772,131 @@
     }catch(e){note("apMsg",e.message,true);}
   });
 
-  /* Tab 切换与 App 远程升级发布 */
-  $id("tabFamilies").addEventListener("click",function(){
-    this.classList.add("on");$id("tabReleases").classList.remove("on");
-    $id("secFamilies").style.display="";$id("secReleases").style.display="none";
+  /* Tab 切换、App 远程升级发布与 Gemini AI 配置 */
+  var activeAdminTab="families";
+  function switchAdminTab(tab){
+    activeAdminTab=tab;
+    var map={
+      families:{btn:"tabFamilies",sec:"secFamilies"},
+      releases:{btn:"tabReleases",sec:"secReleases"},
+      ai:{btn:"tabAI",sec:"secAI"}
+    };
+    Object.keys(map).forEach(function(k){
+      $id(map[k].btn).classList.toggle("on",k===tab);
+      $id(map[k].sec).style.display=(k===tab)?"":"none";
+    });
+    if(tab==="releases"){
+      autoFillReleaseNotes(false);
+      loadReleases();
+    }else if(tab==="ai"){
+      loadAIConfig();
+    }
+  }
+  $id("tabFamilies").addEventListener("click",function(){switchAdminTab("families");});
+  $id("tabReleases").addEventListener("click",function(){switchAdminTab("releases");});
+  $id("tabAI").addEventListener("click",function(){switchAdminTab("ai");});
+
+  /* AI 模型配置交互 */
+  function selectedAIModel(){
+    var sel=$id("aiModel");
+    if(!sel) return "";
+    return sel.value==="__custom__"?$id("aiModelCustom").value.trim():sel.value;
+  }
+  $id("aiModel").addEventListener("change",function(){
+    var isCustom=this.value==="__custom__";
+    $id("aiModelCustom").style.display=isCustom?"block":"none";
+    if(isCustom) $id("aiModelCustom").focus();
   });
-  $id("tabReleases").addEventListener("click",function(){
-    this.classList.add("on");$id("tabFamilies").classList.remove("on");
-    $id("secReleases").style.display="";$id("secFamilies").style.display="none";
-    autoFillReleaseNotes(false);
-    loadReleases();
+
+  function renderAIConfigView(d){
+    if(!d) return;
+    $id("aiEnabled").checked=!!d.enabled;
+    $id("aiApiKey").value="";
+    $id("aiBaseUrl").value=d.base_url||"https://generativelanguage.googleapis.com";
+    $id("aiSystemPrompt").value=d.system_prompt||"";
+
+    var sel=$id("aiModel");
+    if(Array.isArray(d.supported_models)&&d.supported_models.length){
+      sel.innerHTML=d.supported_models.map(function(m){
+        return '<option value="'+GBArt.esc(m.id)+'">'+GBArt.esc(m.label)+'</option>';
+      }).join("")+'<option value="__custom__">✏️ 自定义模型 ID...</option>';
+    }
+    var targetModel=d.model||"gemini-4-hydrogen";
+    var hasPreset=Array.from(sel.options).some(function(o){return o.value===targetModel&&o.value!=="__custom__";});
+    if(hasPreset){
+      sel.value=targetModel;
+      $id("aiModelCustom").style.display="none";
+      $id("aiModelCustom").value="";
+    }else{
+      sel.value="__custom__";
+      $id("aiModelCustom").style.display="block";
+      $id("aiModelCustom").value=targetModel;
+    }
+
+    var badge=$id("aiStatusBadge");
+    if(d.ready){
+      badge.className="tag";
+      badge.textContent="🟢 已就绪 · "+targetModel;
+    }else if(d.has_key&&!d.enabled){
+      badge.className="tag amber";
+      badge.textContent="⏸ 已暂停启用";
+    }else{
+      badge.className="tag gray";
+      badge.textContent="⚪ 未配置密钥";
+    }
+
+    var srcMap={db:"管理后台持久化（SQLite）",env:"服务端环境变量 GEMINI_API_KEY",none:"尚未配置密钥"};
+    $id("aiKeyMeta").textContent="密钥来源："+(srcMap[d.key_source]||"未知")+(d.masked_key?(" · "+d.masked_key):"");
+    $id("aiMaskedHint").textContent=d.has_key?("（当前已配置："+d.masked_key+"）"):"（未设置）";
+    $id("aiApiKey").placeholder=d.has_key?"留空保持当前密钥不变；输入新值将覆盖保存":"输入 AIza... 开头的 Gemini API Key";
+    $id("btnClearAiKey").style.display=(d.key_source==="db"&&d.has_key)?"inline-block":"none";
+  }
+
+  async function loadAIConfig(){
+    try{
+      var d=await api("/api/admin/ai-config");
+      renderAIConfigView(d);
+    }catch(e){note("aiMsg",e.message,true);}
+  }
+
+  $id("btnClearAiKey").addEventListener("click",async function(){
+    if(!this._arm){this._arm=true;this.textContent="确认清除？";var s=this;setTimeout(function(){s._arm=false;s.textContent="清除密钥";},3500);return;}
+    try{
+      var d=await api("/api/admin/ai-config",{method:"PATCH",body:JSON.stringify({clear_key:true})});
+      renderAIConfigView(d);
+      note("aiMsg","已清除后台存储的 API Key。");
+    }catch(e){note("aiMsg",e.message,true);}
+  });
+
+  $id("btnSaveAI").addEventListener("click",async function(){
+    var btn=this;btn.disabled=true;
+    try{
+      var payload={
+        enabled:$id("aiEnabled").checked,
+        model:selectedAIModel(),
+        base_url:$id("aiBaseUrl").value.trim(),
+        system_prompt:$id("aiSystemPrompt").value.trim()
+      };
+      var k=$id("aiApiKey").value.trim();
+      if(k!=="") payload.api_key=k;
+      var d=await api("/api/admin/ai-config",{method:"PATCH",body:JSON.stringify(payload)});
+      renderAIConfigView(d);
+      note("aiMsg","✅ AI 配置已保存到服务端！"+(d.ready?"全平台智能助手已启用。":""));
+    }catch(e){note("aiMsg",e.message,true);}
+    finally{btn.disabled=false;}
+  });
+
+  $id("btnTestAI").addEventListener("click",async function(){
+    var btn=this;btn.disabled=true;
+    var orig=btn.textContent;btn.textContent="⏳ 正在请求 Gemini...";
+    try{
+      var payload={model:selectedAIModel(),base_url:$id("aiBaseUrl").value.trim()};
+      var k=$id("aiApiKey").value.trim();
+      if(k!=="") payload.api_key=k;
+      var res=await api("/api/admin/ai-config/test",{method:"POST",body:JSON.stringify(payload)});
+      note("aiMsg","🟢 连通成功（"+res.latency_ms+"ms · "+res.model+"）回复：「"+(res.reply||"OK")+"」");
+    }catch(e){note("aiMsg",e.message,true);}
+    finally{btn.disabled=false;btn.textContent=orig;}
   });
 
   function fmtSize(bytes){
@@ -905,8 +1092,8 @@
     GBPullRefresh.enable({
       shouldAllow:function(){var mv=$id("mainView");return !!(token()&&mv&&mv.style.display!=="none");},
       onRefresh:function(){
-        var secR=$id("secReleases");
-        if(secR&&secR.style.display!=="none") return loadReleases();
+        if(activeAdminTab==="releases") return loadReleases();
+        if(activeAdminTab==="ai") return loadAIConfig();
         return loadOverview();
       }
     });

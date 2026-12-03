@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -426,6 +427,12 @@ func (s *Store) initSchema() error {
 			PRIMARY KEY (group_id, member_type, member_id)
 		);
 		CREATE INDEX IF NOT EXISTS idx_cgm_member ON chat_group_members(member_type, member_id);
+
+		CREATE TABLE IF NOT EXISTS system_settings (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL DEFAULT '',
+			updated_at INTEGER NOT NULL
+		);
 	`
 	if err := s.db.ExecRaw(ddl); err != nil {
 		return err
@@ -470,6 +477,7 @@ func (s *Store) initSchema() error {
 		{"checkin_logs", "actual_count", "actual_count INTEGER"},
 		{"checkin_logs", "actual_duration", "actual_duration INTEGER"},
 		{"checkin_logs", "photo_data", "photo_data TEXT NOT NULL DEFAULT ''"},
+		{"checkin_logs", "ai_review", "ai_review TEXT NOT NULL DEFAULT ''"},
 	}
 	for _, m := range migrations {
 		if err := s.ensureColumn(m[0], m[1], m[2]); err != nil {
@@ -1934,37 +1942,40 @@ func periodDateRange(period, dateStr string) (string, string) {
 	}
 }
 
+type CheckinSummaryRow struct {
+	TaskLabel     string `json:"task_label"`
+	Count         int    `json:"count"`
+	TotalPts      int    `json:"total_pts"`
+	TotalDuration int    `json:"total_duration"`
+	TotalCount    int    `json:"total_count"`
+}
+
 func (s *Store) GetParentCheckinLogs(familyID, childID, period, dateStr string) (map[string]any, error) {
 	startDate, endDate := periodDateRange(period, dateStr)
 	type logRow struct {
-		ID             string `json:"id"`
-		ChildID        string `json:"child_id"`
-		ChildName      string `json:"child_name"`
-		TaskID         string `json:"task_id"`
-		TaskLabel      string `json:"task_label"`
-		Pts            int    `json:"pts"`
-		ActualCount    *int   `json:"actual_count"`
-		ActualDuration *int   `json:"actual_duration"`
-		HasPhoto       bool   `json:"has_photo"`
-		PhotoURL       string `json:"photo_url,omitempty"`
-		CheckinDate    string `json:"checkin_date"`
-		CreatedAt      int64  `json:"created_at"`
-	}
-	type summaryRow struct {
-		TaskLabel     string `json:"task_label"`
-		Count         int    `json:"count"`
-		TotalPts      int    `json:"total_pts"`
-		TotalDuration int    `json:"total_duration"`
-		TotalCount    int    `json:"total_count"`
+		ID             string               `json:"id"`
+		ChildID        string               `json:"child_id"`
+		ChildName      string               `json:"child_name"`
+		TaskID         string               `json:"task_id"`
+		TaskLabel      string               `json:"task_label"`
+		Pts            int                  `json:"pts"`
+		ActualCount    *int                 `json:"actual_count"`
+		ActualDuration *int                 `json:"actual_duration"`
+		HasPhoto       bool                 `json:"has_photo"`
+		PhotoURL       string               `json:"photo_url,omitempty"`
+		AIReview       *AIPhotoReviewResult `json:"ai_review,omitempty"`
+		CheckinDate    string               `json:"checkin_date"`
+		CreatedAt      int64                `json:"created_at"`
 	}
 	logs := make([]logRow, 0)
-	summaryMap := make(map[string]*summaryRow)
+	summaryMap := make(map[string]*CheckinSummaryRow)
 	summaryOrder := make([]string, 0)
 
 	err := s.db.WithLock(func(tx *Tx) error {
 		q := `
 			SELECT cl.id, cl.child_id, COALESCE(c.name, '孩子'), cl.task_id, cl.task_label, cl.pts,
-			       cl.actual_count, cl.actual_duration, LENGTH(cl.photo_data) > 0, cl.checkin_date, cl.created_at
+			       cl.actual_count, cl.actual_duration, LENGTH(cl.photo_data) > 0, cl.checkin_date, cl.created_at,
+			       COALESCE(cl.ai_review, '')
 			FROM checkin_logs cl
 			LEFT JOIN children c ON c.id = cl.child_id
 			WHERE cl.family_id = ? AND cl.checkin_date >= ? AND cl.checkin_date <= ?`
@@ -1982,6 +1993,13 @@ func (s *Store) GetParentCheckinLogs(familyID, childID, period, dateStr string) 
 			if hasPhoto {
 				photoURL = "/api/checkin-photo/" + id
 			}
+			var aiRev *AIPhotoReviewResult
+			if rawRev := strings.TrimSpace(r.String(11)); rawRev != "" {
+				var parsed AIPhotoReviewResult
+				if json.Unmarshal([]byte(rawRev), &parsed) == nil && parsed.Comment != "" {
+					aiRev = &parsed
+				}
+			}
 			row := logRow{
 				ID:             id,
 				ChildID:        r.String(1),
@@ -1993,6 +2011,7 @@ func (s *Store) GetParentCheckinLogs(familyID, childID, period, dateStr string) 
 				ActualDuration: r.NullableInt(7),
 				HasPhoto:       hasPhoto,
 				PhotoURL:       photoURL,
+				AIReview:       aiRev,
 				CheckinDate:    r.String(9),
 				CreatedAt:      r.Int64(10),
 			}
@@ -2000,7 +2019,7 @@ func (s *Store) GetParentCheckinLogs(familyID, childID, period, dateStr string) 
 
 			sm, ok := summaryMap[row.TaskLabel]
 			if !ok {
-				sm = &summaryRow{TaskLabel: row.TaskLabel}
+				sm = &CheckinSummaryRow{TaskLabel: row.TaskLabel}
 				summaryMap[row.TaskLabel] = sm
 				summaryOrder = append(summaryOrder, row.TaskLabel)
 			}
@@ -2018,7 +2037,7 @@ func (s *Store) GetParentCheckinLogs(familyID, childID, period, dateStr string) 
 	if err != nil {
 		return nil, err
 	}
-	summary := make([]summaryRow, 0, len(summaryOrder))
+	summary := make([]CheckinSummaryRow, 0, len(summaryOrder))
 	for _, k := range summaryOrder {
 		summary = append(summary, *summaryMap[k])
 	}
@@ -4511,4 +4530,332 @@ func asInt64(v any, def int64) int64 {
 	default:
 		return def
 	}
+}
+
+/* ==================== 系统 AI（Gemini）配置与业务上下文 ==================== */
+
+const (
+	DefaultGeminiModel   = "gemini-4-hydrogen"
+	DefaultGeminiBaseURL = "https://generativelanguage.googleapis.com"
+)
+
+type GeminiModelOption struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+// SupportedGeminiModels 提供管理后台可选的当前代次 Gemini 模型列表。
+var SupportedGeminiModels = []GeminiModelOption{
+	{ID: "gemini-4-hydrogen", Label: "Gemini 4 Hydrogen（快速轻量 · 推荐默认）"},
+	{ID: "gemini-3.5-flash-lite", Label: "Gemini 3.5 Flash-Lite（高并发低延迟）"},
+	{ID: "gemini-4-argon", Label: "Gemini 4 Argon（均衡推理）"},
+	{ID: "gemini-4-carbon", Label: "Gemini 4 Carbon（深度复杂推理）"},
+}
+
+type AISettings struct {
+	Enabled      bool
+	APIKey       string
+	KeySource    string // "db" | "env" | "none"
+	Model        string
+	BaseURL      string
+	SystemPrompt string
+	UpdatedAt    int64
+}
+
+type AISettingsDTO struct {
+	Enabled         bool                `json:"enabled"`
+	HasKey          bool                `json:"has_key"`
+	MaskedKey       string              `json:"masked_key"`
+	KeySource       string              `json:"key_source"`
+	Model           string              `json:"model"`
+	BaseURL         string              `json:"base_url"`
+	SystemPrompt    string              `json:"system_prompt"`
+	UpdatedAt       int64               `json:"updated_at"`
+	Ready           bool                `json:"ready"`
+	SupportedModels []GeminiModelOption `json:"supported_models"`
+}
+
+type AISettingsInput struct {
+	Enabled      *bool   `json:"enabled"`
+	APIKey       *string `json:"api_key"`
+	ClearKey     bool    `json:"clear_key"`
+	Model        *string `json:"model"`
+	BaseURL      *string `json:"base_url"`
+	SystemPrompt *string `json:"system_prompt"`
+}
+
+func maskAPIKey(raw string) string {
+	k := strings.TrimSpace(raw)
+	if k == "" {
+		return ""
+	}
+	r := []rune(k)
+	if len(r) <= 8 {
+		return strings.Repeat("*", len(r))
+	}
+	return string(r[:4]) + "••••" + string(r[len(r)-4:])
+}
+
+func sanitizeGeminiBaseURL(raw string) (string, error) {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return DefaultGeminiBaseURL, nil
+	}
+	u = strings.TrimRight(u, "/")
+	if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+		return "", errors.New("API 地址必须以 https:// 或 http:// 开头")
+	}
+	return u, nil
+}
+
+func (s *Store) GetAISettings() (AISettings, error) {
+	vals := make(map[string]string)
+	var latestUpdated int64
+	err := s.db.WithLock(func(tx *Tx) error {
+		return tx.Query(
+			"SELECT key, value, updated_at FROM system_settings WHERE key LIKE 'gemini_%'",
+			func(r SQLiteRow) error {
+				vals[r.String(0)] = r.String(1)
+				if u := r.Int64(2); u > latestUpdated {
+					latestUpdated = u
+				}
+				return nil
+			},
+		)
+	})
+	if err != nil {
+		return AISettings{}, err
+	}
+
+	dbKey := strings.TrimSpace(vals["gemini_api_key"])
+	envKey := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+	resolvedKey := ""
+	keySource := "none"
+	if dbKey != "" {
+		resolvedKey = dbKey
+		keySource = "db"
+	} else if envKey != "" {
+		resolvedKey = envKey
+		keySource = "env"
+	}
+
+	enabled := resolvedKey != ""
+	if rawEn, ok := vals["gemini_enabled"]; ok && strings.TrimSpace(rawEn) != "" {
+		enabled = rawEn == "1" || strings.EqualFold(strings.TrimSpace(rawEn), "true")
+	}
+
+	model := strings.TrimSpace(vals["gemini_model"])
+	if model == "" {
+		model = strings.TrimSpace(os.Getenv("GEMINI_MODEL"))
+	}
+	if model == "" {
+		model = DefaultGeminiModel
+	}
+
+	baseURL := strings.TrimSpace(vals["gemini_base_url"])
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(os.Getenv("GEMINI_BASE_URL"))
+	}
+	if cleanURL, err := sanitizeGeminiBaseURL(baseURL); err == nil {
+		baseURL = cleanURL
+	} else {
+		baseURL = DefaultGeminiBaseURL
+	}
+
+	return AISettings{
+		Enabled:      enabled,
+		APIKey:       resolvedKey,
+		KeySource:    keySource,
+		Model:        model,
+		BaseURL:      baseURL,
+		SystemPrompt: strings.TrimSpace(vals["gemini_system_prompt"]),
+		UpdatedAt:    latestUpdated,
+	}, nil
+}
+
+func (s *Store) GetAISettingsView() (AISettingsDTO, error) {
+	cfg, err := s.GetAISettings()
+	if err != nil {
+		return AISettingsDTO{}, err
+	}
+	return AISettingsDTO{
+		Enabled:         cfg.Enabled,
+		HasKey:          cfg.APIKey != "",
+		MaskedKey:       maskAPIKey(cfg.APIKey),
+		KeySource:       cfg.KeySource,
+		Model:           cfg.Model,
+		BaseURL:         cfg.BaseURL,
+		SystemPrompt:    cfg.SystemPrompt,
+		UpdatedAt:       cfg.UpdatedAt,
+		Ready:           cfg.Enabled && cfg.APIKey != "",
+		SupportedModels: SupportedGeminiModels,
+	}, nil
+}
+
+func (s *Store) SaveAISettings(in AISettingsInput) (AISettingsDTO, error) {
+	now := nowMs()
+	upsert := func(tx *Tx, k, v string) error {
+		_, err := tx.Exec(
+			`INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?)
+			 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+			k, v, now,
+		)
+		return err
+	}
+	err := s.db.WithTx(func(tx *Tx) error {
+		if in.ClearKey {
+			if err := upsert(tx, "gemini_api_key", ""); err != nil {
+				return err
+			}
+		} else if in.APIKey != nil {
+			trimmed := strings.TrimSpace(*in.APIKey)
+			if trimmed != "" {
+				if len(trimmed) < 8 {
+					return errors.New("Gemini API Key 格式太短，请检查后重填")
+				}
+				if err := upsert(tx, "gemini_api_key", trimmed); err != nil {
+					return err
+				}
+			}
+		}
+		if in.Enabled != nil {
+			val := "false"
+			if *in.Enabled {
+				val = "true"
+			}
+			if err := upsert(tx, "gemini_enabled", val); err != nil {
+				return err
+			}
+		}
+		if in.Model != nil {
+			m := strings.TrimSpace(*in.Model)
+			if m == "" {
+				m = DefaultGeminiModel
+			}
+			if err := upsert(tx, "gemini_model", truncateRunes(m, 80)); err != nil {
+				return err
+			}
+		}
+		if in.BaseURL != nil {
+			cleanURL, err := sanitizeGeminiBaseURL(*in.BaseURL)
+			if err != nil {
+				return err
+			}
+			if err := upsert(tx, "gemini_base_url", cleanURL); err != nil {
+				return err
+			}
+		}
+		if in.SystemPrompt != nil {
+			if err := upsert(tx, "gemini_system_prompt", truncateRunes(strings.TrimSpace(*in.SystemPrompt), 600)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return AISettingsDTO{}, err
+	}
+	return s.GetAISettingsView()
+}
+
+func (s *Store) IsGeminiReady() bool {
+	cfg, err := s.GetAISettings()
+	if err != nil {
+		return false
+	}
+	return cfg.Enabled && strings.TrimSpace(cfg.APIKey) != ""
+}
+
+type CheckinLogDetailForAI struct {
+	ID          string
+	FamilyID    string
+	ChildID     string
+	ChildName   string
+	ChildAge    int
+	TaskLabel   string
+	Pts         int
+	CheckinDate string
+	PhotoData   string
+}
+
+func (s *Store) GetCheckinLogDetailForFamily(familyID, logID string) (*CheckinLogDetailForAI, error) {
+	var out *CheckinLogDetailForAI
+	err := s.db.WithLock(func(tx *Tx) error {
+		return tx.QueryRow(`
+			SELECT cl.id, cl.family_id, cl.child_id, COALESCE(c.name, '宝贝'), COALESCE(c.age, 7),
+			       cl.task_label, cl.pts, cl.checkin_date, cl.photo_data
+			FROM checkin_logs cl
+			LEFT JOIN children c ON c.id = cl.child_id
+			WHERE cl.id = ? AND cl.family_id = ?`,
+			func(r SQLiteRow) error {
+				out = &CheckinLogDetailForAI{
+					ID:          r.String(0),
+					FamilyID:    r.String(1),
+					ChildID:     r.String(2),
+					ChildName:   r.String(3),
+					ChildAge:    NormalizeAge(r.Int(4)),
+					TaskLabel:   r.String(5),
+					Pts:         r.Int(6),
+					CheckinDate: r.String(7),
+					PhotoData:   r.String(8),
+				}
+				return nil
+			}, logID, familyID,
+		)
+	})
+	if err != nil || out == nil {
+		return nil, ErrNotFound
+	}
+	return out, nil
+}
+
+func (s *Store) SaveCheckinAIReview(logID string, review *AIPhotoReviewResult) error {
+	if strings.TrimSpace(logID) == "" || review == nil {
+		return nil
+	}
+	raw, err := json.Marshal(review)
+	if err != nil {
+		return err
+	}
+	return s.db.WithTx(func(tx *Tx) error {
+		_, err := tx.Exec("UPDATE checkin_logs SET ai_review = ? WHERE id = ?", string(raw), logID)
+		return err
+	})
+}
+
+func (s *Store) GetFamilyMemberNamesForAI(familyID, parentID, childID string) (parentName string, childName string, childAge int) {
+	parentName = "爸爸妈妈"
+	childName = "宝贝"
+	childAge = 7
+	_ = s.db.WithLock(func(tx *Tx) error {
+		if strings.TrimSpace(parentID) != "" {
+			_ = tx.QueryRow("SELECT display_name FROM parents WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+				if v := strings.TrimSpace(r.String(0)); v != "" {
+					parentName = v
+				}
+				return nil
+			}, parentID, familyID)
+		}
+		if strings.TrimSpace(childID) != "" && childID != "all" {
+			_ = tx.QueryRow("SELECT name, age FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+				if v := strings.TrimSpace(r.String(0)); v != "" {
+					childName = v
+				}
+				childAge = NormalizeAge(r.Int(1))
+				return nil
+			}, childID, familyID)
+		} else {
+			_ = tx.QueryRow("SELECT name, age FROM children WHERE family_id = ? ORDER BY created_at ASC LIMIT 1", func(r SQLiteRow) error {
+				if childID == "all" {
+					childName = "孩子们"
+				} else if v := strings.TrimSpace(r.String(0)); v != "" {
+					childName = v
+				}
+				childAge = NormalizeAge(r.Int(1))
+				return nil
+			}, familyID)
+		}
+		return nil
+	})
+	return parentName, childName, childAge
 }

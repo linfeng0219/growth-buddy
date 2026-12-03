@@ -1,0 +1,445 @@
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func newAITestServer(t *testing.T) (*httptest.Server, *AppServer, *Store) {
+	t.Helper()
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "ai_test.db")
+	relDir := filepath.Join(dir, "releases")
+	store, err := NewStore(dbPath, relDir)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	app := NewAppServer(store, "")
+	ts := httptest.NewServer(app)
+	t.Cleanup(ts.Close)
+	return ts, app, store
+}
+
+func doRawHTTP(t *testing.T, ts *httptest.Server, method, path, token string, body any) (int, string, map[string]any) {
+	t.Helper()
+	if body == nil {
+		req, err := http.NewRequest(method, ts.URL+path, nil)
+		if err != nil {
+			t.Fatalf("new req failed: %v", err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("http %s %s failed: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		rawBytes, _ := io.ReadAll(resp.Body)
+		var out map[string]any
+		_ = json.Unmarshal(rawBytes, &out)
+		return resp.StatusCode, string(rawBytes), out
+	}
+	st, out := doJSON(t, ts, method, path, token, body)
+	b, _ := json.Marshal(out)
+	return st, string(b), out
+}
+
+func TestGeminiAdminConfigMaskingAuthAndTestEndpoint(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+	t.Setenv("GEMINI_MODEL", "")
+	t.Setenv("GEMINI_BASE_URL", "")
+
+	ts, _, _ := newAITestServer(t)
+
+	// 注册一个普通家庭（家长+孩子）用于验证非管理员权限隔离
+	st, reg := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName":    "权限验证家",
+		"displayName":   "妈妈",
+		"username":      "ai_perm_mom",
+		"password":      "pass1234",
+		"childName":     "小安",
+		"childUsername": "ai_perm_kid",
+		"childPassword": "kid1234",
+	})
+	if st != 201 {
+		t.Fatalf("register-family failed: %d %+v", st, reg)
+	}
+	parentTok := reg["token"].(string)
+
+	// 家长尝试访问管理员 AI 配置必须被 403 拒绝
+	st, _, _ = doRawHTTP(t, ts, "GET", "/api/admin/ai-config", parentTok, nil)
+	if st != 403 {
+		t.Fatalf("expected parent GET /api/admin/ai-config to return 403, got %d", st)
+	}
+	st, _, _ = doRawHTTP(t, ts, "PATCH", "/api/admin/ai-config", parentTok, map[string]any{"enabled": true})
+	if st != 403 {
+		t.Fatalf("expected parent PATCH /api/admin/ai-config to return 403, got %d", st)
+	}
+
+	// 管理员登录
+	st, admLogin := doJSON(t, ts, "POST", "/api/auth/admin-login", "", map[string]any{
+		"username": "admin", "password": "admin1234",
+	})
+	if st != 200 {
+		t.Fatalf("admin login failed: %d %+v", st, admLogin)
+	}
+	adminTok := admLogin["token"].(string)
+
+	// 初始无 Key
+	st, _, cfg0 := doRawHTTP(t, ts, "GET", "/api/admin/ai-config", adminTok, nil)
+	if st != 200 || cfg0["has_key"] != false || cfg0["ready"] != false {
+		t.Fatalf("unexpected initial ai config: %d %+v", st, cfg0)
+	}
+
+	// 环境变量兜底（必须脱敏返回，绝不泄露明文）
+	t.Setenv("GEMINI_API_KEY", "AIzaEnvFallbackKey998877")
+	st, rawEnv, cfgEnv := doRawHTTP(t, ts, "GET", "/api/admin/ai-config", adminTok, nil)
+	if st != 200 || cfgEnv["key_source"] != "env" || cfgEnv["ready"] != true {
+		t.Fatalf("expected env fallback ready: %d %+v", st, cfgEnv)
+	}
+	if strings.Contains(rawEnv, "AIzaEnvFallbackKey998877") {
+		t.Fatalf("secret env API key leaked in response: %s", rawEnv)
+	}
+
+	// 启动 Mock Gemini Interactions 服务器
+	var mu sync.Mutex
+	var capturedKey string
+	var capturedModel string
+	var capturedStoreVal any
+	mockGemini := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/interactions" || r.Method != http.MethodPost {
+			w.WriteHeader(404)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		mu.Lock()
+		capturedKey = r.Header.Get("x-goog-api-key")
+		capturedModel, _ = body["model"].(string)
+		capturedStoreVal = body["store"]
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     "int_test_1",
+			"model":  capturedModel,
+			"status": "completed",
+			"steps": []map[string]any{
+				{
+					"type": "model_output",
+					"content": []map[string]any{
+						{"type": "text", "text": "连接正常，萌宠已就位！"},
+					},
+				},
+			},
+		})
+	}))
+	defer mockGemini.Close()
+
+	// 非法 URL 应校验失败
+	st, _, _ = doRawHTTP(t, ts, "PATCH", "/api/admin/ai-config", adminTok, map[string]any{
+		"base_url": "ftp://invalid.example.com",
+	})
+	if st != 400 {
+		t.Fatalf("expected invalid base_url to return 400, got %d", st)
+	}
+
+	// 保存数据库配置（DB 优先于环境变量，且绝不回传明文 Key）
+	st, rawSaved, savedCfg := doRawHTTP(t, ts, "PATCH", "/api/admin/ai-config", adminTok, map[string]any{
+		"enabled":       true,
+		"api_key":       "AIzaDbStoredSecret112233",
+		"model":         "gemini-3.5-flash-lite",
+		"base_url":      mockGemini.URL,
+		"system_prompt": "请多鼓励孩子自主整理",
+	})
+	if st != 200 || savedCfg["key_source"] != "db" || savedCfg["model"] != "gemini-3.5-flash-lite" {
+		t.Fatalf("save ai config failed: %d %+v", st, savedCfg)
+	}
+	if strings.Contains(rawSaved, "AIzaDbStoredSecret112233") {
+		t.Fatalf("saved API key leaked plaintext in response: %s", rawSaved)
+	}
+
+	// 只修改模型而不传 api_key，应保留旧 DB 密钥
+	st, _, keptCfg := doRawHTTP(t, ts, "PATCH", "/api/admin/ai-config", adminTok, map[string]any{
+		"model": "gemini-4-hydrogen",
+	})
+	if st != 200 || keptCfg["has_key"] != true || keptCfg["key_source"] != "db" || keptCfg["model"] != "gemini-4-hydrogen" {
+		t.Fatalf("partial patch lost stored key: %d %+v", st, keptCfg)
+	}
+
+	// 测试连通性端点应按 Interactions API v1 格式发出请求并关闭 store
+	st, _, testRes := doRawHTTP(t, ts, "POST", "/api/admin/ai-config/test", adminTok, map[string]any{})
+	if st != 200 || testRes["ok"] != true || testRes["reply"] != "连接正常，萌宠已就位！" {
+		t.Fatalf("ai test failed: %d %+v", st, testRes)
+	}
+	mu.Lock()
+	gotKey, gotModel, gotStore := capturedKey, capturedModel, capturedStoreVal
+	mu.Unlock()
+	if gotKey != "AIzaDbStoredSecret112233" || gotModel != "gemini-4-hydrogen" || gotStore != false {
+		t.Fatalf("unexpected gemini outbound request: key=%q model=%q store=%v", gotKey, gotModel, gotStore)
+	}
+
+	// 健康检查接口仅返回布尔 ai_enabled，不含密钥
+	st, rawHealth, healthRes := doRawHTTP(t, ts, "GET", "/api/health", "", nil)
+	if st != 200 || healthRes["ai_enabled"] != true || strings.Contains(rawHealth, "AIza") {
+		t.Fatalf("unexpected health response: %d %s", st, rawHealth)
+	}
+}
+
+func TestGeminiBusinessFlowsAndGracefulFallbacks(t *testing.T) {
+	t.Setenv("GEMINI_API_KEY", "")
+
+	ts, app, _ := newAITestServer(t)
+
+	// 1. 注册两个家庭用于验证跨家庭打卡照片隔离
+	st, regA := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName":    "AI测试A家",
+		"displayName":   "爸爸",
+		"username":      "ai_a_dad",
+		"password":      "pass1234",
+		"childName":     "乐乐",
+		"childUsername": "ai_a_kid",
+		"childPassword": "kid1234",
+	})
+	if st != 201 {
+		t.Fatalf("register A failed: %d %+v", st, regA)
+	}
+	parentATok := regA["token"].(string)
+	childAID := regA["firstChildId"].(string)
+
+	st, regB := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName":    "AI测试B家",
+		"displayName":   "妈妈",
+		"username":      "ai_b_mom",
+		"password":      "pass1234",
+		"childName":     "朵朵",
+		"childUsername": "ai_b_kid",
+		"childPassword": "kid1234",
+	})
+	if st != 201 {
+		t.Fatalf("register B failed: %d", st)
+	}
+	parentBTok := regB["token"].(string)
+
+	st, kidALogin := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{
+		"username": "ai_a_kid", "password": "kid1234",
+	})
+	if st != 200 {
+		t.Fatalf("kid login failed: %d %+v", st, kidALogin)
+	}
+	kidATok := kidALogin["token"].(string)
+
+	today := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
+	st, _ = doJSON(t, ts, "POST", "/api/child/starter-pet", kidATok, map[string]any{"speciesId": "b0", "date": today})
+	if st != 200 {
+		t.Fatalf("choose starter pet failed: %d", st)
+	}
+
+	// 未配置 AI 时：儿童接口优雅降级返回本地台词与解析；家长 AI 功能提示 503
+	st, petFallback := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidATok, map[string]any{"message": "早安"})
+	if st != 200 || petFallback["ai_generated"] != false || strings.TrimSpace(petFallback["reply"].(string)) == "" {
+		t.Fatalf("expected pet-talk graceful fallback, got %d %+v", st, petFallback)
+	}
+	st, expFallback := doJSON(t, ts, "POST", "/api/child/ai/quiz-explain", kidATok, map[string]any{
+		"question": "3 + 5 = ?", "options": []string{"8", "7", "9"}, "answerIdx": 0, "chosen": "7",
+	})
+	if st != 200 || expFallback["ai_generated"] != false || !strings.Contains(expFallback["explain"].(string), "8") {
+		t.Fatalf("expected quiz-explain fallback, got %d %+v", st, expFallback)
+	}
+	st, _ = doJSON(t, ts, "POST", "/api/parent/ai/growth-summary", parentATok, map[string]any{"childId": childAID})
+	if st != 503 {
+		t.Fatalf("expected 503 when Gemini unconfigured, got %d", st)
+	}
+
+	// 2. 启动带场景路由的 Mock Gemini 服务（验证多模态图片 block & JSON 结构化返回）
+	var mu sync.Mutex
+	sawImageBlock := false
+	mockGemini := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sys, _ := body["system_instruction"].(string)
+		rawJSON, _ := json.Marshal(body["input"])
+		inpStr := string(rawJSON)
+
+		// 检查是否包含图片内容块
+		if arr, ok := body["input"].([]any); ok {
+			for _, it := range arr {
+				if m, ok := it.(map[string]any); ok && m["type"] == "image" && m["mime_type"] == "image/png" && m["data"] != "" {
+					mu.Lock()
+					sawImageBlock = true
+					mu.Unlock()
+				}
+			}
+		}
+
+		replyText := "默认回复"
+		switch {
+		case strings.Contains(inpStr, "完成打卡任务"):
+			replyText = `{"looks_good":true,"comment":"字迹很工整，桌面也收拾得整整齐齐，太棒啦！","suggestion":"保持这个坐姿写字会更轻松哦"}`
+		case strings.Contains(sys, "家庭教育顾问"):
+			replyText = `{"summary":"乐乐这段时间按时完成练字并主动拍照留证，学习习惯稳步提升！","suggested_title":"🌟 认真小标兵","suggested_letter":"乐乐，今天看你的练字照片真开心，每一笔都写得好认真，继续保持哦！"}`
+		case strings.Contains(sys, "亲子沟通"):
+			replyText = `{"title":"💌 爸爸的点赞信","content":"乐乐今天写作业特别专心，爸爸为你鼓掌！"}`
+		case strings.Contains(sys, "少儿教育出题专家"):
+			replyText = `{"questions":[{"category":"趣味思维","question":"12 比 7 多几？","options":["5","4","6"],"explain":"12-7=5"}]}`
+		case strings.Contains(sys, "趣味小老师"):
+			replyText = "把 3 个苹果和 5 个苹果合在一起数，一共就是 8 个呀！"
+		case strings.Contains(sys, "住在「成长小伙伴」里的小宠物"):
+			replyText = "汪呜~ 乐乐小主人今天真棒，小元气给你比个大大的心！"
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":     "int_mock",
+			"model":  DefaultGeminiModel,
+			"status": "completed",
+			"steps": []map[string]any{
+				{
+					"type": "model_output",
+					"content": []map[string]any{
+						{"type": "text", "text": replyText},
+					},
+				},
+			},
+		})
+	}))
+	defer mockGemini.Close()
+
+	// 管理员启用并指向 Mock Gemini
+	st, admLogin := doJSON(t, ts, "POST", "/api/auth/admin-login", "", map[string]any{"username": "admin", "password": "admin1234"})
+	if st != 200 {
+		t.Fatalf("admin login failed: %d", st)
+	}
+	adminTok := admLogin["token"].(string)
+	st, _ = doJSON(t, ts, "PATCH", "/api/admin/ai-config", adminTok, map[string]any{
+		"enabled": true, "api_key": "AIzaMockBusinessKey999", "model": DefaultGeminiModel, "base_url": mockGemini.URL,
+	})
+	if st != 200 {
+		t.Fatalf("enable ai failed: %d", st)
+	}
+
+	// 3. 创建需拍照打卡任务 & 提交照片打卡 -> 自动触发后台 AI 照片初审
+	st, taskRes := doJSON(t, ts, "POST", "/api/parent/tasks", parentATok, map[string]any{
+		"label": "练字15分钟", "pts": 5, "emoji": "✍️", "scope": "all", "require_photo": true,
+	})
+	if st != 201 {
+		t.Fatalf("create photo task failed: %d %+v", st, taskRes)
+	}
+	taskID := taskRes["id"].(string)
+
+	// 1x1 透明 PNG data URL
+	tinyPNG := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	st, ckRes := doJSON(t, ts, "POST", "/api/child/checkin", kidATok, map[string]any{
+		"taskId": taskID, "date": today, "photoData": tinyPNG,
+	})
+	if st != 200 || ckRes["hasPhoto"] != true {
+		t.Fatalf("photo checkin failed: %d %+v", st, ckRes)
+	}
+	logID := ckRes["logId"].(string)
+
+	// 等待异步照片 AI 初审写入 SQLite
+	app.WaitAIBackground()
+	mu.Lock()
+	gotImg := sawImageBlock
+	mu.Unlock()
+	if !gotImg {
+		t.Fatalf("expected Gemini interaction payload to include image content block")
+	}
+
+	// 家长端查询打卡日志应自动带出 ai_review
+	st, logsRes := doJSON(t, ts, "GET", "/api/parent/checkin-logs?period=day&date="+today, parentATok, nil)
+	if st != 200 {
+		t.Fatalf("get checkin logs failed: %d", st)
+	}
+	logs := logsRes["logs"].([]any)
+	if len(logs) == 0 {
+		t.Fatalf("expected checkin logs")
+	}
+	firstLog := logs[0].(map[string]any)
+	rev, ok := firstLog["ai_review"].(map[string]any)
+	if !ok || !strings.Contains(rev["comment"].(string), "字迹很工整") {
+		t.Fatalf("expected auto ai_review persisted on checkin log, got %+v", firstLog)
+	}
+
+	// 手动触发照片重评（同时校验跨家庭 404 隔离）
+	st, _ = doJSON(t, ts, "POST", "/api/parent/ai/review-photo", parentBTok, map[string]any{"logId": logID})
+	if st != 404 {
+		t.Fatalf("expected cross-family photo review to return 404, got %d", st)
+	}
+	st, revRes := doJSON(t, ts, "POST", "/api/parent/ai/review-photo", parentATok, map[string]any{"logId": logID})
+	if st != 200 || revRes["review"] == nil {
+		t.Fatalf("manual review-photo failed: %d %+v", st, revRes)
+	}
+
+	// 4. 家长 AI 成长总结 + 写信润色 + AI 出题
+	st, sumRes := doJSON(t, ts, "POST", "/api/parent/ai/growth-summary", parentATok, map[string]any{
+		"childId": childAID, "period": "week", "date": today,
+	})
+	if st != 200 || !strings.Contains(sumRes["summary"].(string), "乐乐") || sumRes["suggested_letter"] == "" {
+		t.Fatalf("growth-summary failed: %d %+v", st, sumRes)
+	}
+
+	st, letterRes := doJSON(t, ts, "POST", "/api/parent/ai/letter-assist", parentATok, map[string]any{
+		"childId": childAID, "tone": "温暖鼓励", "draft": "今天写字很认真",
+	})
+	if st != 200 || letterRes["title"] != "💌 爸爸的点赞信" {
+		t.Fatalf("letter-assist failed: %d %+v", st, letterRes)
+	}
+
+	st, quizGenRes := doJSON(t, ts, "POST", "/api/parent/ai/quiz-generate", parentATok, map[string]any{
+		"age": 7, "difficulty": "normal", "count": 1,
+	})
+	if st != 200 {
+		t.Fatalf("quiz-generate failed: %d %+v", st, quizGenRes)
+	}
+	qs := quizGenRes["questions"].([]any)
+	if len(qs) != 1 {
+		t.Fatalf("expected 1 generated question, got %d", len(qs))
+	}
+	q0 := qs[0].(map[string]any)
+	opts := q0["options"].([]any)
+	ansIdx := int(q0["answer_idx"].(float64))
+	if len(opts) != 3 || ansIdx < 0 || ansIdx >= 3 || opts[ansIdx] != "5" {
+		t.Fatalf("expected shuffled options preserving correct answer '5', got opts=%+v ansIdx=%d", opts, ansIdx)
+	}
+
+	// 5. 儿童端 AI 萌宠对话 & 错题解析
+	st, petAI := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidATok, map[string]any{"message": "我练完字啦"})
+	if st != 200 || petAI["ai_generated"] != true || !strings.Contains(petAI["reply"].(string), "小元气") {
+		t.Fatalf("child pet-talk AI failed: %d %+v", st, petAI)
+	}
+
+	st, expAI := doJSON(t, ts, "POST", "/api/child/ai/quiz-explain", kidATok, map[string]any{
+		"question": "3 + 5 = ?", "options": []string{"8", "7", "9"}, "answerIdx": 0, "chosen": "7",
+	})
+	if st != 200 || expAI["ai_generated"] != true || !strings.Contains(expAI["explain"].(string), "8") {
+		t.Fatalf("child quiz-explain AI failed: %d %+v", st, expAI)
+	}
+
+	// 6. 校验内嵌网页端 UI 包含新增 Gemini 配置与业务入口
+	for path, tokens := range map[string][]string{
+		"/admin.html":  {"tabAI", "btnSaveAI", "btnTestAI", "aiBaseUrl"},
+		"/parent.html": {"btnAiGrowthSummary", "btnAiMailAssist", "btnPpAiReview", "btnAiQuizGen"},
+	} {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s failed: %v", path, err)
+		}
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		htmlStr := string(raw)
+		for _, tok := range tokens {
+			if !strings.Contains(htmlStr, tok) {
+				t.Fatalf("expected %s to contain %q", path, tok)
+			}
+		}
+	}
+}

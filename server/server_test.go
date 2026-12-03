@@ -710,20 +710,26 @@ func TestChangelogLatestDate(t *testing.T) {
 		t.Fatalf("expected at least 2 changelog entries, got %+v", res["changelog"])
 	}
 	first, ok := arr[0].(map[string]any)
-	if !ok || first["date"] != "2026-11-27" {
-		t.Fatalf("expected newest changelog entry date 2026-11-27, got %+v", arr[0])
+	if !ok || first["date"] != "2026-12-03" {
+		t.Fatalf("expected newest changelog entry date 2026-12-03, got %+v", arr[0])
 	}
-	if _, hasApp := first["app_items"].([]any); !hasApp {
-		t.Fatalf("expected app_items in latest changelog entry: %+v", first)
+	if _, hasSrv := first["server_items"].([]any); !hasSrv {
+		t.Fatalf("expected server_items in latest changelog entry: %+v", first)
 	}
+	hasAppEntry := false
 	hasFishEntry := false
 	for _, rawEntry := range arr {
 		if m, ok := rawEntry.(map[string]any); ok {
+			if items, ok2 := m["app_items"].([]any); ok2 && len(items) > 0 {
+				hasAppEntry = true
+			}
 			if _, ok2 := m["fish_items"].([]any); ok2 {
 				hasFishEntry = true
-				break
 			}
 		}
+	}
+	if !hasAppEntry {
+		t.Fatalf("expected app_items in changelog entries: %+v", arr)
 	}
 	if !hasFishEntry {
 		t.Fatalf("expected fish_items in changelog entries: %+v", arr)

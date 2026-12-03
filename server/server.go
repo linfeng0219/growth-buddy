@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -18,6 +19,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -84,6 +86,8 @@ type AppServer struct {
 	store     *Store
 	publicFS  fs.FS
 	publicDir string
+	gemini    *GeminiClient
+	aiBgWg    sync.WaitGroup
 }
 
 func NewAppServer(store *Store, publicDir string) *AppServer {
@@ -92,7 +96,50 @@ func NewAppServer(store *Store, publicDir string) *AppServer {
 		store:     store,
 		publicFS:  sub,
 		publicDir: publicDir,
+		gemini:    NewGeminiClient(),
 	}
+}
+
+func (a *AppServer) WaitAIBackground() {
+	a.aiBgWg.Wait()
+}
+
+func writeAIError(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrAINotConfigured) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error":      err.Error(),
+			"ai_enabled": false,
+		})
+		return
+	}
+	writeJSON(w, http.StatusBadGateway, map[string]any{
+		"error": err.Error(),
+	})
+}
+
+func (a *AppServer) launchCheckinPhotoAutoReview(familyID, logID string) {
+	if a.gemini == nil || !a.store.IsGeminiReady() || strings.TrimSpace(logID) == "" {
+		return
+	}
+	a.aiBgWg.Add(1)
+	go func() {
+		defer a.aiBgWg.Done()
+		cfg, err := a.store.GetAISettings()
+		if err != nil || !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
+			return
+		}
+		detail, err := a.store.GetCheckinLogDetailForFamily(familyID, logID)
+		if err != nil || strings.TrimSpace(detail.PhotoData) == "" {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		rev, err := a.gemini.ReviewCheckinPhoto(ctx, cfg, detail.ChildName, detail.ChildAge, detail.TaskLabel, detail.PhotoData)
+		if err != nil || rev == nil {
+			return
+		}
+		_ = a.store.SaveCheckinAIReview(logID, rev)
+	}()
 }
 
 type changelogEntry struct {
@@ -454,6 +501,7 @@ func (a *AppServer) handleAPI(w http.ResponseWriter, r *http.Request) {
 			"engine":          "go-sqlite",
 			"version":         SystemVersion,
 			"protocolVersion": ProtocolVersion,
+			"ai_enabled":      a.store.IsGeminiReady(),
 			"time":            nowMs(),
 		})
 		return
@@ -947,10 +995,14 @@ func (a *AppServer) handleChildAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		todayStr := sanitizeDate(mapStr(body, "date"))
-		res, err := a.store.CheckinTask(auth.FamilyID, targetChildID, mapStr(body, "taskId"), todayStr, mapOptInt(body, "actualCount"), mapOptInt(body, "actualDuration"), mapStr(body, "photoData"))
+		rawPhoto := mapStr(body, "photoData")
+		res, err := a.store.CheckinTask(auth.FamilyID, targetChildID, mapStr(body, "taskId"), todayStr, mapOptInt(body, "actualCount"), mapOptInt(body, "actualDuration"), rawPhoto)
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
+		}
+		if res.HasPhoto {
+			a.launchCheckinPhotoAutoReview(auth.FamilyID, res.LogID)
 		}
 		writeJSON(w, 200, res)
 		return
@@ -1309,6 +1361,182 @@ func (a *AppServer) handleChildAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if strings.HasPrefix(p, "/api/child/ai/") {
+		a.handleChildAI(w, r, auth.FamilyID, targetChildID)
+		return
+	}
+
+	writeJSON(w, 404, map[string]string{"error": "接口不存在"})
+}
+
+func localFallbackPetTalk(st *ChildStateDTO) string {
+	petName := "小伙伴"
+	if st != nil && strings.TrimSpace(st.Child.PetName) != "" {
+		petName = st.Child.PetName
+	}
+	if st != nil && st.Child.PetHealth == "sick" {
+		return petName + "有点没精神，快去完成一件小任务帮我补充元气吧！"
+	}
+	if st != nil && st.Child.PetHealth == "hungry" {
+		return petName + "肚子咕咕叫啦，完成任务就能给我喂饱饱哦~"
+	}
+	if st != nil && len(st.Tasks) > 0 && len(st.TodayDoneIDs) >= len(st.Tasks) {
+		return "今天全部任务都通关啦！我为你欢呼，我们一起拍张合影吧！"
+	}
+	lvIdx := 0
+	if st != nil {
+		lvIdx = st.Child.Level
+	}
+	if lvIdx >= 0 && lvIdx < len(Levels) {
+		return Levels[lvIdx].Talk
+	}
+	return "今天也要元气满满哦，完成小任务我就会长大一点点！"
+}
+
+func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, familyID, childID string) {
+	p := r.URL.Path
+	m := r.Method
+
+	if m == http.MethodGet && p == "/api/child/ai/status" {
+		writeJSON(w, 200, map[string]any{"ai_enabled": a.store.IsGeminiReady()})
+		return
+	}
+
+	if m == http.MethodPost && p == "/api/child/ai/pet-talk" {
+		body, _ := readJSONMap(r, 0)
+		msg := mapStr(body, "message")
+		st, err := a.store.GetChildState(familyID, childID, serverToday())
+		if err != nil {
+			writeJSON(w, 404, map[string]string{"error": "孩子档案不存在"})
+			return
+		}
+		fallback := localFallbackPetTalk(st)
+		cfg, cfgErr := a.store.GetAISettings()
+		if cfgErr != nil || !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
+			writeJSON(w, 200, map[string]any{
+				"reply":        fallback,
+				"ai_generated": false,
+			})
+			return
+		}
+		speciesName := "小宠物"
+		for _, sp := range st.Catalog {
+			if sp.ID == st.Child.ActiveCompanion {
+				speciesName = sp.Name
+				break
+			}
+		}
+		lvName := "成长中"
+		if st.Child.Level >= 0 && st.Child.Level < len(Levels) {
+			lvName = Levels[st.Child.Level].Name
+		}
+		reply, aiErr := a.gemini.GeneratePetReply(
+			r.Context(),
+			cfg,
+			st.Child.Name,
+			st.Child.PetName,
+			speciesName,
+			lvName,
+			len(st.TodayDoneIDs),
+			len(st.Tasks),
+			st.Child.PetHealth,
+			msg,
+		)
+		if aiErr != nil || strings.TrimSpace(reply) == "" {
+			writeJSON(w, 200, map[string]any{
+				"reply":        fallback,
+				"ai_generated": false,
+			})
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"reply":        reply,
+			"ai_generated": true,
+			"model":        cfg.Model,
+		})
+		return
+	}
+
+	if m == http.MethodPost && p == "/api/child/ai/quiz-explain" {
+		body, err := readJSONMap(r, 0)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		qText := strings.TrimSpace(mapStr(body, "question"))
+		if qText == "" {
+			writeJSON(w, 400, map[string]string{"error": "请提供题目内容"})
+			return
+		}
+		correctAns := strings.TrimSpace(mapStr(body, "correctAnswer"))
+		if correctAns == "" {
+			if rawOpts, ok := body["options"].([]any); ok {
+				idx := mapInt(body, "answerIdx", 0)
+				if idx >= 0 && idx < len(rawOpts) {
+					correctAns = strings.TrimSpace(fmt.Sprint(rawOpts[idx]))
+				}
+			}
+		}
+		wrongChoice := strings.TrimSpace(mapStr(body, "chosen"))
+		age, _ := a.store.GetChildQuizProfile(familyID, childID)
+		if aOpt := mapInt(body, "age", 0); aOpt > 0 {
+			age = NormalizeAge(aOpt)
+		}
+
+		fallbackExplain := "答案是「" + nonEmpty(correctAns, "正确选项") + "」，再读一遍题目线索就能明白啦，下次继续加油！"
+		cfg, cfgErr := a.store.GetAISettings()
+		if cfgErr != nil || !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
+			writeJSON(w, 200, map[string]any{
+				"explain":      fallbackExplain,
+				"ai_generated": false,
+			})
+			return
+		}
+		exp, aiErr := a.gemini.ExplainQuizQuestion(r.Context(), cfg, age, qText, correctAns, wrongChoice)
+		if aiErr != nil || strings.TrimSpace(exp) == "" {
+			writeJSON(w, 200, map[string]any{
+				"explain":      fallbackExplain,
+				"ai_generated": false,
+			})
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"explain":      exp,
+			"ai_generated": true,
+			"model":        cfg.Model,
+		})
+		return
+	}
+
+	if m == http.MethodPost && p == "/api/child/ai/quiz-generate" {
+		body, _ := readJSONMap(r, 0)
+		age, diff := a.store.GetChildQuizProfile(familyID, childID)
+		if aOpt := mapInt(body, "age", 0); aOpt > 0 {
+			age = NormalizeAge(aOpt)
+		}
+		if dOpt := strings.TrimSpace(mapStr(body, "difficulty")); dOpt != "" {
+			diff = NormalizeDifficulty(dOpt)
+		}
+		count := mapInt(body, "count", 3)
+		topic := mapStr(body, "topic")
+		cfg, err := a.store.GetAISettings()
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		qs, err := a.gemini.GenerateQuizQuestions(r.Context(), cfg, age, diff, topic, count)
+		if err != nil {
+			writeAIError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"questions":    qs,
+			"model":        cfg.Model,
+			"ai_generated": true,
+		})
+		return
+	}
+
 	writeJSON(w, 404, map[string]string{"error": "接口不存在"})
 }
 
@@ -1339,6 +1567,167 @@ func parseGroupMembersFromBody(body map[string]any) []GroupMemberRef {
 	return out
 }
 
+func (a *AppServer) handleParentAI(w http.ResponseWriter, r *http.Request, auth *TokenClaims) {
+	p := r.URL.Path
+	m := r.Method
+	fid := auth.FamilyID
+
+	if m == http.MethodGet && p == "/api/parent/ai/status" {
+		writeJSON(w, 200, map[string]any{"ai_enabled": a.store.IsGeminiReady()})
+		return
+	}
+
+	if m == http.MethodPost && p == "/api/parent/ai/growth-summary" {
+		body, _ := readJSONMap(r, 0)
+		childID := strings.TrimSpace(mapStr(body, "childId"))
+		period := strings.TrimSpace(mapStr(body, "period"))
+		if period == "" {
+			period = "week"
+		}
+		dateStr := sanitizeDate(mapStr(body, "date"))
+		logsRes, err := a.store.GetParentCheckinLogs(fid, childID, period, dateStr)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		cfg, err := a.store.GetAISettings()
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		_, childName, childAge := a.store.GetFamilyMemberNamesForAI(fid, auth.ParentID, childID)
+		if childID == "" {
+			childName = "全家的孩子们"
+		}
+		summaryRows, _ := logsRes["summary"].([]CheckinSummaryRow)
+		lines := make([]string, 0, len(summaryRows))
+		totalCount := 0
+		totalXP := 0
+		for _, row := range summaryRows {
+			totalCount += row.Count
+			totalXP += row.TotalPts
+			extra := ""
+			if row.TotalDuration > 0 {
+				extra += fmt.Sprintf("，累计时长%d分钟", max(1, (row.TotalDuration+30)/60))
+			}
+			if row.TotalCount > 0 {
+				extra += fmt.Sprintf("，累计数量%d", row.TotalCount)
+			}
+			lines = append(lines, fmt.Sprintf("- %s：完成 %d 次（+%d 成长值%s）", row.TaskLabel, row.Count, row.TotalPts, extra))
+		}
+		periodNames := map[string]string{"day": "单日", "week": "本周/按周", "month": "本月/按月", "year": "全年/按年"}
+		pLabel := periodNames[period]
+		if pLabel == "" {
+			pLabel = period
+		}
+		startDate := fmt.Sprint(logsRes["start_date"])
+		endDate := fmt.Sprint(logsRes["end_date"])
+
+		res, err := a.gemini.GenerateGrowthSummary(r.Context(), cfg, childName, childAge, pLabel, startDate, endDate, lines, totalCount, totalXP)
+		if err != nil {
+			writeAIError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"summary":          res.Summary,
+			"suggested_title":  res.SuggestedTitle,
+			"suggested_letter": res.SuggestedLetter,
+			"model":            res.Model,
+			"latency_ms":       res.LatencyMs,
+			"total_checkins":   totalCount,
+			"total_pts":        totalXP,
+			"start_date":       startDate,
+			"end_date":         endDate,
+		})
+		return
+	}
+
+	if m == http.MethodPost && p == "/api/parent/ai/letter-assist" {
+		body, err := readJSONMap(r, 0)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		cfg, err := a.store.GetAISettings()
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		childID := strings.TrimSpace(mapStr(body, "childId"))
+		parentName, childName, childAge := a.store.GetFamilyMemberNamesForAI(fid, auth.ParentID, childID)
+		res, err := a.gemini.AssistParentLetter(r.Context(), cfg, parentName, childName, childAge, mapStr(body, "tone"), mapStr(body, "draft"))
+		if err != nil {
+			writeAIError(w, err)
+			return
+		}
+		writeJSON(w, 200, res)
+		return
+	}
+
+	if m == http.MethodPost && p == "/api/parent/ai/review-photo" {
+		body, err := readJSONMap(r, 0)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		logID := strings.TrimSpace(mapStr(body, "logId"))
+		if logID == "" {
+			writeJSON(w, 400, map[string]string{"error": "请指定要点评的打卡记录"})
+			return
+		}
+		detail, err := a.store.GetCheckinLogDetailForFamily(fid, logID)
+		if err != nil {
+			writeJSON(w, 404, map[string]string{"error": "打卡记录不存在或无权限查看"})
+			return
+		}
+		if strings.TrimSpace(detail.PhotoData) == "" {
+			writeJSON(w, 400, map[string]string{"error": "该打卡记录没有附带照片"})
+			return
+		}
+		cfg, err := a.store.GetAISettings()
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		rev, err := a.gemini.ReviewCheckinPhoto(r.Context(), cfg, detail.ChildName, detail.ChildAge, detail.TaskLabel, detail.PhotoData)
+		if err != nil {
+			writeAIError(w, err)
+			return
+		}
+		_ = a.store.SaveCheckinAIReview(logID, rev)
+		writeJSON(w, 200, map[string]any{
+			"log_id": logID,
+			"review": rev,
+		})
+		return
+	}
+
+	if m == http.MethodPost && p == "/api/parent/ai/quiz-generate" {
+		body, _ := readJSONMap(r, 0)
+		age := NormalizeAge(mapInt(body, "age", 7))
+		diff := NormalizeDifficulty(mapStr(body, "difficulty"))
+		topic := mapStr(body, "topic")
+		count := mapInt(body, "count", 3)
+		cfg, err := a.store.GetAISettings()
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		qs, err := a.gemini.GenerateQuizQuestions(r.Context(), cfg, age, diff, topic, count)
+		if err != nil {
+			writeAIError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"questions": qs,
+			"model":     cfg.Model,
+		})
+		return
+	}
+
+	writeJSON(w, 404, map[string]string{"error": "接口不存在"})
+}
+
 func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 	auth := getAuth(r)
 	if auth == nil || auth.Role != "parent" {
@@ -1349,6 +1738,11 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 	fid := auth.FamilyID
 	p := r.URL.Path
 	m := r.Method
+
+	if strings.HasPrefix(p, "/api/parent/ai/") {
+		a.handleParentAI(w, r, auth)
+		return
+	}
 
 	if m == http.MethodGet && p == "/api/parent/overview" {
 		todayStr := sanitizeDate(r.URL.Query().Get("date"))
@@ -2090,6 +2484,81 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 404, map[string]string{"error": "接口不存在"})
 }
 
+func (a *AppServer) handleAdminAI(w http.ResponseWriter, r *http.Request) {
+	p := r.URL.Path
+	m := r.Method
+
+	if m == http.MethodGet && p == "/api/admin/ai-config" {
+		dto, err := a.store.GetAISettingsView()
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, dto)
+		return
+	}
+
+	if m == http.MethodPatch && p == "/api/admin/ai-config" {
+		body, err := readJSONMap(r, 0)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		dto, err := a.store.SaveAISettings(AISettingsInput{
+			Enabled:      mapOptBool(body, "enabled"),
+			APIKey:       mapOptStr(body, "api_key"),
+			ClearKey:     mapBool(body, "clear_key"),
+			Model:        mapOptStr(body, "model"),
+			BaseURL:      mapOptStr(body, "base_url"),
+			SystemPrompt: mapOptStr(body, "system_prompt"),
+		})
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, dto)
+		return
+	}
+
+	if m == http.MethodPost && p == "/api/admin/ai-config/test" {
+		body, err := readJSONMap(r, 0)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		cfg, err := a.geminiCfgForTest(AISettingsInput{
+			APIKey:  mapOptStr(body, "api_key"),
+			Model:   mapOptStr(body, "model"),
+			BaseURL: mapOptStr(body, "base_url"),
+		})
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		reply, lat, err := a.gemini.TestConnection(r.Context(), cfg)
+		if err != nil {
+			writeJSON(w, 400, map[string]any{
+				"ok":         false,
+				"error":      err.Error(),
+				"latency_ms": lat,
+				"model":      cfg.Model,
+				"base_url":   cfg.BaseURL,
+			})
+			return
+		}
+		writeJSON(w, 200, map[string]any{
+			"ok":         true,
+			"reply":      reply,
+			"latency_ms": lat,
+			"model":      cfg.Model,
+			"base_url":   cfg.BaseURL,
+		})
+		return
+	}
+
+	writeJSON(w, 404, map[string]string{"error": "接口不存在"})
+}
+
 func (a *AppServer) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 	auth := getAuth(r)
 	if auth == nil || auth.Role != "admin" {
@@ -2098,6 +2567,11 @@ func (a *AppServer) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	p := r.URL.Path
 	m := r.Method
+
+	if strings.HasPrefix(p, "/api/admin/ai-config") {
+		a.handleAdminAI(w, r)
+		return
+	}
 
 	if m == http.MethodGet && p == "/api/admin/overview" {
 		todayStr := sanitizeDate(r.URL.Query().Get("date"))
