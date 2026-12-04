@@ -66,8 +66,8 @@ class AdventureActivity : AppCompatActivity() {
     private val seenQuestionIds = LinkedHashSet<String>()
     private val seenQuestionTexts = LinkedHashSet<String>()
     private var qIndex = 0
-    private var monsterHp = 3
-    private val maxHp = 3
+    private var monsterHp = 10
+    private val maxHp = 10
     private var petHp = 3
     private val maxPetHp = 3
     private var busy = false
@@ -395,6 +395,7 @@ class AdventureActivity : AppCompatActivity() {
         binding.pbPetHp.progress = petHp
         binding.tvAdvHp.text = "史莱姆 $monsterHp/$maxHp"
         binding.tvSlimeHpBarLabel.text = "🫧 拖延史莱姆 $monsterHp/$maxHp"
+        binding.pbMonsterHp.max = maxHp
         binding.pbMonsterHp.progress = monsterHp
     }
 
@@ -601,9 +602,9 @@ class AdventureActivity : AppCompatActivity() {
                         sound.playPat()
                         advanceToNextUnseenQuestion()
                         binding.tvAdvStatus.text = when {
-                            q.isAiBoss -> "✨ 双倍重击命中！再答对 $monsterHp 题就能击败史莱姆！"
-                            isFastCrit -> "⚡ 闪电暴击命中！再答对 $monsterHp 题就能击败史莱姆！"
-                            else -> "命中！再答对 $monsterHp 题就能击败史莱姆！"
+                            q.isAiBoss -> "✨ 双倍重击命中！史莱姆还剩 $monsterHp 滴血！"
+                            isFastCrit -> "⚡ 闪电暴击命中！史莱姆还剩 $monsterHp 滴血！"
+                            else -> "命中！史莱姆还剩 $monsterHp 滴血！"
                         }
                     }
                 }
@@ -888,7 +889,10 @@ class AdventureActivity : AppCompatActivity() {
         binding.advBattleStage.setPetHp(maxPetHp, maxPetHp)
         updateHpUi()
         advanceToNextUnseenQuestion()
-        binding.tvAdvStatus.text = "新的史莱姆拖延怪跳出来啦！答题充能击败它！"
+        if (aiEnabled && questions.count { it.isAiBoss && !seenQuestionTexts.contains(it.question) } < 2) {
+            fetchAiBossQuestions()
+        }
+        binding.tvAdvStatus.text = "新的 10 滴血史莱姆拖延怪跳出来啦！答题充能击败它！"
     }
 
     override fun onDestroy() {

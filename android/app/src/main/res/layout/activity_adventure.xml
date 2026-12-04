@@ -42,7 +42,7 @@
             android:id="@+id/tvAdvHp"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="史莱姆 3/3"
+            android:text="史莱姆 10/10"
             android:textColor="#6D28D9"
             android:textSize="13sp"
             android:textStyle="bold" />
@@ -115,7 +115,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:gravity="end"
-                            android:text="👾 拖延史莱姆 3/3"
+                            android:text="👾 拖延史莱姆 10/10"
                             android:textColor="#4C1D95"
                             android:textSize="11.5sp"
                             android:textStyle="bold" />
@@ -126,8 +126,8 @@
                             android:layout_width="match_parent"
                             android:layout_height="8dp"
                             android:layout_marginTop="3dp"
-                            android:max="3"
-                            android:progress="3"
+                            android:max="10"
+                            android:progress="10"
                             android:progressTint="#7B2CBF" />
                     </LinearLayout>
                 </LinearLayout>
