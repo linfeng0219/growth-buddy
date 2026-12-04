@@ -1921,6 +1921,36 @@ func (a *AppServer) handleParentAI(w http.ResponseWriter, r *http.Request, auth 
 		return
 	}
 
+	if m == http.MethodPost && p == "/api/parent/ai/quiz-push" {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 512*1024))
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": "读取请求体失败"})
+			return
+		}
+		var req struct {
+			Topic      string         `json:"topic"`
+			Age        int            `json:"age"`
+			Difficulty string         `json:"difficulty"`
+			Questions  []QuizQuestion `json:"questions"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "无效的 JSON 请求体"})
+			return
+		}
+		saved, err := a.store.SaveCustomQuizQuestions(fid, req.Topic, req.Age, req.Difficulty, req.Questions)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		all, _ := a.store.ListCustomQuizQuestions(fid)
+		writeJSON(w, 201, map[string]any{
+			"saved_count": len(saved),
+			"saved":       saved,
+			"questions":   all,
+		})
+		return
+	}
+
 	writeJSON(w, 404, map[string]string{"error": "接口不存在"})
 }
 
@@ -2461,36 +2491,6 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"questions": list})
-		return
-	}
-
-	if m == http.MethodPost && p == "/api/parent/ai/quiz-push" {
-		raw, err := io.ReadAll(io.LimitReader(r.Body, 512*1024))
-		if err != nil {
-			writeJSON(w, 400, map[string]string{"error": "读取请求体失败"})
-			return
-		}
-		var req struct {
-			Topic      string         `json:"topic"`
-			Age        int            `json:"age"`
-			Difficulty string         `json:"difficulty"`
-			Questions  []QuizQuestion `json:"questions"`
-		}
-		if err := json.Unmarshal(raw, &req); err != nil {
-			writeJSON(w, 400, map[string]string{"error": "无效的 JSON 请求体"})
-			return
-		}
-		saved, err := a.store.SaveCustomQuizQuestions(fid, req.Topic, req.Age, req.Difficulty, req.Questions)
-		if err != nil {
-			writeJSON(w, 400, map[string]string{"error": err.Error()})
-			return
-		}
-		all, _ := a.store.ListCustomQuizQuestions(fid)
-		writeJSON(w, 201, map[string]any{
-			"saved_count": len(saved),
-			"saved":       saved,
-			"questions":   all,
-		})
 		return
 	}
 
