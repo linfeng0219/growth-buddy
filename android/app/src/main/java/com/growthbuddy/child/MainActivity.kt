@@ -12,6 +12,9 @@ import android.media.AudioManager
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
@@ -56,6 +59,9 @@ class MainActivity : AppCompatActivity() {
     private var patIndex: Int = 0
     private var starterPickerPromptedChildId: String = ""
     private var starterPickerDialog: AlertDialog? = null
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var lastAiBubbleText: String = ""
+    private var lastAiBubbleAtMs: Long = 0L
 
     // 打卡拍照与头像选取状态
     private var pendingCaptureFile: File? = null
@@ -368,6 +374,13 @@ class MainActivity : AppCompatActivity() {
             } else if (!sound.speak(txt)) {
                 sound.playPat()
             }
+        }
+        binding.btnPetChat.setOnClickListener { showPetAiChatDialog() }
+        binding.btnPetEncourage.setOnClickListener {
+            requestPetAiTalk("我今天表现怎么样？结合我的任务进度鼓励一下我吧")
+        }
+        binding.btnPetFact.setOnClickListener {
+            requestPetAiTalk("给我讲一个适合我年龄的有趣冷知识或小谜语吧")
         }
         binding.btnRenamePet.setOnClickListener {
             val st = state
@@ -862,7 +875,7 @@ class MainActivity : AppCompatActivity() {
         val petDisplayName = GrowthMeta.resolvePetDisplayName(c, st.catalog, activePet)
         val needStarter = c.needsStarterPet || st.pets.isEmpty()
 
-        binding.tvBubble.text = when {
+        val defaultBubble = when {
             needStarter -> "🥚 你有一枚待孵化的小宠物蛋！点击宠物或右边按钮，自己选一只或者抽随机盲盒吧~"
             c.petHealth == "sick" -> {
                 val left = (c.healTarget.coerceAtLeast(20) - c.healProgress).coerceAtLeast(1)
@@ -875,6 +888,28 @@ class MainActivity : AppCompatActivity() {
             asleep -> "呼呼……${petDisplayName}已经 3 天没见到你了，喂一口就醒来。"
             st.logs.isEmpty() -> GrowthMeta.LEVELS[0].talk
             else -> lvSpec.talk
+        }
+        val todayDateStr = st.today.ifEmpty { todayStr() }
+        val prefs = getSharedPreferences("gb_ai_reviews", MODE_PRIVATE)
+        val seenReviews = prefs.getStringSet("seen_ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+        val freshReview = st.logs.lastOrNull {
+            it.checkinDate == todayDateStr && it.aiReviewComment.isNotEmpty() && !seenReviews.contains(it.id)
+        }
+        if (freshReview != null && freshReview.id.isNotEmpty()) {
+            seenReviews.add(freshReview.id)
+            prefs.edit().putStringSet("seen_ids", seenReviews).apply()
+            val praiseMsg = "📷 ${petDisplayName}看了你的「${freshReview.taskLabel}」照片：${freshReview.aiReviewComment}"
+            lastAiBubbleText = praiseMsg
+            lastAiBubbleAtMs = SystemClock.uptimeMillis()
+            binding.tvBubble.text = praiseMsg
+            binding.petStageView.triggerPatAnimation()
+            if (!sound.isMuted()) {
+                sound.speak(freshReview.aiReviewComment)
+            }
+        } else if (lastAiBubbleText.isNotEmpty() && (SystemClock.uptimeMillis() - lastAiBubbleAtMs) < 25_000L) {
+            binding.tvBubble.text = lastAiBubbleText
+        } else {
+            binding.tvBubble.text = defaultBubble
         }
         binding.tvPetName.text = petDisplayName
         binding.btnRenamePet.text = if (needStarter) "🎁 选初始蛋" else "✏️ 改名"
@@ -1435,7 +1470,7 @@ class MainActivity : AppCompatActivity() {
                         binding.petStageView.triggerCelebration()
                         Toast.makeText(this, "🪢 跳绳 ${actualCount} 个达标！${petDisplay}元气满满！", Toast.LENGTH_LONG).show()
                     } else {
-                        val photoNote = if (!photoData.isNullOrEmpty()) "（📷 照片已传给爸妈）" else ""
+                        val photoNote = if (!photoData.isNullOrEmpty()) "（📷 照片已传给爸妈与 AI 初审）" else ""
                         val healUsed = res.json.optInt("healUsed", 0)
                         val grownXp = res.json.optInt("grownXp", res.json.optInt("pts", 0))
                         val tip = when {
@@ -1447,6 +1482,11 @@ class MainActivity : AppCompatActivity() {
                                 "打卡成功！成长值 +${res.json.optInt("pts", 0)}$photoNote"
                         }
                         Toast.makeText(this, tip, Toast.LENGTH_SHORT).show()
+                    }
+                    if (!photoData.isNullOrEmpty()) {
+                        // 照片打卡后异步轮询两次刷新，让宠物主动念出 AI 看图夸奖
+                        uiHandler.postDelayed({ if (!isFinishing && !isDestroyed) loadChildState() }, 4500L)
+                        uiHandler.postDelayed({ if (!isFinishing && !isDestroyed) loadChildState() }, 9500L)
                     }
                 } else {
                     loadChildState()
@@ -2052,9 +2092,64 @@ class MainActivity : AppCompatActivity() {
         dialogRef.show()
     }
 
+    private fun showPetAiChatDialog() {
+        val st = state
+        if (st != null && (st.child.needsStarterPet || st.pets.isEmpty())) {
+            showStarterPetPickerDialog(st)
+            return
+        }
+        val activePet = st?.let { GrowthMeta.findActivePet(it.pets, it.child.activePetId) }
+        val petName = st?.let { GrowthMeta.resolvePetDisplayName(it.child, it.catalog, activePet) } ?: "小伙伴"
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(6))
+        }
+        val input = EditText(this).apply {
+            hint = "想对${petName}说什么？（比如：我今天做完作业啦）"
+            maxLines = 3
+        }
+        wrap.addView(input)
+        AlertDialog.Builder(this)
+            .setTitle("💬 和${petName}聊聊天")
+            .setView(wrap)
+            .setPositiveButton("发送") { _, _ ->
+                val txt = input.text.toString().trim()
+                requestPetAiTalk(txt.ifEmpty { "和你说说话，给我加加油吧！" })
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun requestPetAiTalk(userMsg: String) {
+        val st = state
+        if (st != null && (st.child.needsStarterPet || st.pets.isEmpty())) {
+            showStarterPetPickerDialog(st)
+            return
+        }
+        val activePet = st?.let { GrowthMeta.findActivePet(it.pets, it.child.activePetId) }
+        val petName = st?.let { GrowthMeta.resolvePetDisplayName(it.child, it.catalog, activePet) } ?: "小伙伴"
+        sound.playPat()
+        binding.petStageView.triggerPatAnimation()
+        binding.tvBubble.text = "💭 ${petName}正在竖起耳朵想怎么回复你..."
+
+        api.request("POST", "/api/child/ai/pet-talk", JSONObject().put("message", userMsg)) { res ->
+            if (isFinishing || isDestroyed) return@request
+            val reply = res.json?.optString("reply", "")?.trim().orEmpty()
+                .ifEmpty { GrowthMeta.PAT_LINES[patIndex++ % GrowthMeta.PAT_LINES.size] }
+            lastAiBubbleText = reply
+            lastAiBubbleAtMs = SystemClock.uptimeMillis()
+            binding.tvBubble.text = reply
+            binding.petStageView.triggerPatAnimation()
+            if (!sound.isMuted()) {
+                sound.speak(reply)
+            }
+        }
+    }
+
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
+        uiHandler.removeCallbacksAndMessages(null)
         updater.shutdown()
         sound.release()
         api.shutdown()

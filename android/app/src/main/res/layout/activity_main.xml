@@ -482,6 +482,63 @@
                                 android:textSize="16sp" />
                         </LinearLayout>
 
+                        <!-- 萌宠 AI 对话快捷栏 -->
+                        <LinearLayout
+                            android:id="@+id/llPetAiBar"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:gravity="center"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnPetChat"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_weight="1"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:minHeight="0dp"
+                                android:paddingHorizontal="6dp"
+                                android:paddingVertical="0dp"
+                                android:text="💬 聊聊"
+                                android:textColor="#2F6B4F"
+                                android:textSize="12sp" />
+
+                            <Button
+                                android:id="@+id/btnPetEncourage"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="6dp"
+                                android:layout_weight="1"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:minHeight="0dp"
+                                android:paddingHorizontal="6dp"
+                                android:paddingVertical="0dp"
+                                android:text="✨ 夸夸我"
+                                android:textColor="#B8621B"
+                                android:textSize="12sp" />
+
+                            <Button
+                                android:id="@+id/btnPetFact"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="34dp"
+                                android:layout_marginStart="6dp"
+                                android:layout_weight="1"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:minHeight="0dp"
+                                android:paddingHorizontal="6dp"
+                                android:paddingVertical="0dp"
+                                android:text="🌟 小知识"
+                                android:textColor="#4C1D95"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
                         <!-- 宠物名字 + 改名 -->
                         <LinearLayout
                             android:layout_width="wrap_content"

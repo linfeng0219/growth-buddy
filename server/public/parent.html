@@ -511,8 +511,19 @@
             <button type="button" class="sm amber" id="btnAiQuizGen" style="white-space:nowrap;padding:9px 11px">✨ AI 出题</button>
           </div>
         </div>
+        <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
+          <input type="text" id="qAiTopic" maxlength="40" placeholder="可选：输入定制主题（如 20以内退位减法 / 三年级英语单词 / 唐诗）" style="flex:1;min-width:220px;padding:7px 10px;border:1px solid #d9d0c1;border-radius:8px;font-size:13px;background:#fff">
+          <button type="button" class="sm" id="btnPushAiQuiz" style="display:none;white-space:nowrap;padding:8px 12px;background:#2f6b4f;color:#fff">📲 推送这批题到孩子闯关</button>
+        </div>
         <div class="msg" id="qMsg"></div>
         <div id="questionList" style="margin-top:8px;max-height:280px;overflow-y:auto"></div>
+        <div id="pushedQuizWrap" style="margin-top:12px;padding-top:10px;border-top:1px dashed #e0d7c7;display:none">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+            <span style="font-size:13px;font-weight:700;color:#2f6b4f">📌 已推送给孩子的定制闯关题（<span id="pushedQuizCount">0</span> 题 · 闯关优先出现）</span>
+            <button type="button" class="sm ghost" id="btnClearPushedQuiz" style="font-size:11.5px;padding:3px 9px">🗑️ 全部清空</button>
+          </div>
+          <div id="pushedQuizList" style="max-height:200px;overflow-y:auto"></div>
+        </div>
       </div>
     </section>
 
@@ -2525,6 +2536,38 @@
     });
   });
 
+  async function loadPushedQuestions(){
+    try{
+      var r=await api("/api/parent/custom-questions");
+      var list=r.questions||[];
+      $id("pushedQuizCount").textContent=String(list.length);
+      $id("pushedQuizWrap").style.display=list.length?"":"none";
+      $id("pushedQuizList").innerHTML=list.map(function(q){
+        var tag=q.topic?('主题:'+GBArt.esc(q.topic)):GBArt.esc(quizDiffLabel(q.difficulty||"normal"));
+        return '<div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px dashed #ece5d8;gap:8px">'
+          +'<div style="font-size:12.5px;line-height:1.45"><span style="color:#b8621b;font-weight:700">['+tag+']</span> '+GBArt.esc(q.question)+' <span style="color:#2f6b4f;font-size:11.5px">（'+GBArt.esc((q.options&&q.options[q.answer_idx])||"")+'）</span></div>'
+          +'<button type="button" class="sm ghost" data-del-custom-q="'+GBArt.esc(q.id)+'" style="padding:3px 8px;font-size:11px;white-space:nowrap">移除</button></div>';
+      }).join("");
+      $id("pushedQuizList").querySelectorAll("[data-del-custom-q]").forEach(function(btn){
+        btn.addEventListener("click",async function(){
+          try{
+            await api("/api/parent/custom-questions/"+encodeURIComponent(btn.getAttribute("data-del-custom-q")),{method:"DELETE"});
+            await loadPushedQuestions();
+          }catch(e){showToast(e.message||"移除失败");}
+        });
+      });
+    }catch(e){}
+  }
+
+  $id("btnClearPushedQuiz").addEventListener("click",async function(){
+    if(!confirm("确定清空所有已推送给孩子的定制闯关题吗？")) return;
+    try{
+      await api("/api/parent/custom-questions/all",{method:"DELETE"});
+      await loadPushedQuestions();
+      showToast("已清空定制闯关题");
+    }catch(e){showToast(e.message||"操作失败");}
+  });
+
   async function loadQuestions(){
     try{
       var age=encodeURIComponent($id("qFilterAge").value||"7");
@@ -2532,12 +2575,14 @@
       var r=await api("/api/parent/questions?age="+age+"&difficulty="+diff);
       var box=$id("questionList");
       var list=r.questions||[];
+      $id("btnPushAiQuiz").style.display="none";
       $id("qMsg").textContent="当前匹配："+(r.age_label||"")+" · "+(r.difficulty_label||"")+"（后台题库 "+((r.total_curated||0))+" 道精选 + 实时动态出题）";
       box.innerHTML=list.map(function(q){
         return '<div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px dashed #e5dfd3;gap:8px">'
           +'<div style="font-size:13px"><b>['+GBArt.esc(q.category)+']</b> '+GBArt.esc(q.question)+' <span style="color:#2f6b4f;font-size:12px">（答案：'+GBArt.esc((q.options&&q.options[q.answer_idx])||"")+'）</span></div>'
           +'<span style="font-size:11px;color:#2f6b4f;background:#e8f2ec;padding:2px 7px;border-radius:999px;white-space:nowrap">在线匹配</span></div>';
       }).join("");
+      loadPushedQuestions();
     }catch(e){}
   }
 
@@ -2545,6 +2590,35 @@
   $id("qFilterDiff").addEventListener("change",loadQuestions);
   $id("btnRefreshQuestions").addEventListener("click",loadQuestions);
   var recentAiQuizStems=[];
+  var lastAiQuizBatch=[];
+  var lastAiQuizMeta={age:7,difficulty:"normal",topic:""};
+
+  async function pushAiQuestionsBatch(items){
+    if(!items||!items.length) return;
+    var res=await api("/api/parent/ai/quiz-push",{
+      method:"POST",
+      body:JSON.stringify({
+        age:lastAiQuizMeta.age,
+        difficulty:lastAiQuizMeta.difficulty,
+        topic:lastAiQuizMeta.topic,
+        questions:items
+      })
+    });
+    await loadPushedQuestions();
+    showToast("📲 已推送 "+(res.saved_count||items.length)+" 道定制题到孩子闯关！");
+  }
+
+  $id("btnPushAiQuiz").addEventListener("click",async function(){
+    var btn=this;btn.disabled=true;
+    try{
+      await pushAiQuestionsBatch(lastAiQuizBatch);
+    }catch(e){
+      showToast("推送失败："+(e.message||"未知错误"));
+    }finally{
+      btn.disabled=false;
+    }
+  });
+
   $id("btnAiQuizGen").addEventListener("click",async function(){
     var btn=this;btn.disabled=true;
     var orig=btn.textContent;btn.textContent="⏳ 出题中...";
@@ -2553,25 +2627,43 @@
     try{
       var age=parseInt($id("qFilterAge").value||"7",10)||7;
       var diff=$id("qFilterDiff").value||"normal";
+      var topic=($id("qAiTopic").value||"").trim();
       var res=await api("/api/parent/ai/quiz-generate",{
         method:"POST",
-        body:JSON.stringify({age:age,difficulty:diff,count:3,excludeQuestions:recentAiQuizStems})
+        body:JSON.stringify({age:age,difficulty:diff,topic:topic,count:3,excludeQuestions:recentAiQuizStems})
       });
       var list=res.questions||[];
+      lastAiQuizBatch=list;
+      lastAiQuizMeta={age:age,difficulty:diff,topic:topic};
       list.forEach(function(q){
         if(q&&q.question) recentAiQuizStems.push(q.question);
       });
       if(recentAiQuizStems.length>18) recentAiQuizStems=recentAiQuizStems.slice(-18);
       var speedTag=(res.cached?"⚡ 预生成秒出":"并行直出")+(typeof res.latency_ms==="number"?" · "+(res.latency_ms/1000).toFixed(2)+"s":"");
       $id("qMsg").className="msg";
-      $id("qMsg").textContent="✨ AI 已按 "+age+" 岁 · "+quizDiffLabel(diff)+" 生成 "+list.length+" 道新题（"+(res.model||"AI")+" · "+speedTag+"）";
-      $id("questionList").innerHTML=list.map(function(q){
+      $id("qMsg").textContent="✨ AI 已按 "+age+" 岁 · "+quizDiffLabel(diff)+(topic?" · 主题「"+topic+"」":"")+" 生成 "+list.length+" 道新题（"+(res.model||"AI")+" · "+speedTag+"）";
+      $id("btnPushAiQuiz").style.display=list.length?"":"none";
+      $id("questionList").innerHTML=list.map(function(q,idx){
         return '<div style="display:flex;justify-content:space-between;align-items:flex-start;padding:8px 0;border-bottom:1px dashed #e5dfd3;gap:8px">'
           +'<div style="font-size:13px;line-height:1.5"><b>['+GBArt.esc(q.category)+']</b> '+GBArt.esc(q.question)+' <span style="color:#2f6b4f;font-size:12px">（答案：'+GBArt.esc((q.options&&q.options[q.answer_idx])||"")+'）</span>'
           +(q.explain?'<div style="font-size:11.5px;color:var(--muted);margin-top:2px">💡 '+GBArt.esc(q.explain)+'</div>':"")
           +'</div>'
-          +'<span style="font-size:11px;color:#b8621b;background:#fff4e5;padding:2px 7px;border-radius:999px;white-space:nowrap;flex:none">✨ AI 出题</span></div>';
+          +'<button type="button" class="sm" data-push-ai-idx="'+idx+'" style="font-size:11px;color:#2f6b4f;background:#e8f2ec;padding:4px 8px;border-radius:999px;white-space:nowrap;flex:none">📲 推送这题</button></div>';
       }).join("");
+      $id("questionList").querySelectorAll("[data-push-ai-idx]").forEach(function(pbtn){
+        pbtn.addEventListener("click",async function(){
+          var i=parseInt(pbtn.getAttribute("data-push-ai-idx"),10);
+          if(!lastAiQuizBatch[i]) return;
+          pbtn.disabled=true;
+          try{
+            await pushAiQuestionsBatch([lastAiQuizBatch[i]]);
+            pbtn.textContent="✅ 已推送";
+          }catch(e){
+            pbtn.disabled=false;
+            showToast("推送失败："+(e.message||"未知错误"));
+          }
+        });
+      });
     }catch(e){
       clearTimeout($id("qMsg")._t);
       $id("qMsg").className="msg err";

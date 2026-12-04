@@ -800,3 +800,185 @@ func TestAIQuizParallelAndPrefetchFastPath(t *testing.T) {
 		t.Fatalf("expected model switch to bypass stale prefetch cache, got cached=true")
 	}
 }
+
+func TestChildAIEndpointsCustomQuizAndPolaroidCaption(t *testing.T) {
+	var mu sync.Mutex
+	quizSeq := 0
+	mockAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		rawStr := string(raw)
+		answer := "测试完成！"
+		switch {
+		case strings.Contains(rawStr, "日记小精灵"):
+			answer = "2026-12-04 和团子一起完成口算留念，每一步都在闪闪发光！"
+		case strings.Contains(rawStr, "趣味小老师"):
+			answer = "先把8颗糖分成5颗和3颗，吃掉3颗还剩5颗哦！"
+		case strings.Contains(rawStr, "住在「成长小伙伴」"):
+			answer = "团子看到你今天这么认真打卡，开心得蹦起来啦！"
+		case strings.Contains(rawStr, "完成打卡任务"):
+			answer = `{"looks_good":true,"comment":"字迹工整又干净，超级棒！","suggestion":"继续每天保持好习惯"}`
+		case strings.Contains(rawStr, "出题老师"):
+			mu.Lock()
+			quizSeq++
+			n := quizSeq
+			mu.Unlock()
+			qs := []string{
+				`{"questions":[{"category":"生活数学","question":"小猫有9条鱼，送给朋友4条还剩几条？","options":["5条","4条","6条"],"explain":"9-4=5"}]}`,
+				`{"questions":[{"category":"科学百科","question":"彩虹通常一共有几种主要颜色？","options":["7种","3种","12种"],"explain":"赤橙黄绿青蓝紫共7种"}]}`,
+				`{"questions":[{"category":"语文识字","question":"“草”字头的汉字多与什么有关？","options":["植物花草","江河水流","金属工具"],"explain":"草字头多表示植物"}]}`,
+				`{"questions":[{"category":"逻辑观察","question":"1、3、5、7 后面的单数是几？","options":["9","8","10"],"explain":"每次加2"}]}`,
+			}
+			answer = qs[(n-1)%len(qs)]
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": answer}},
+			},
+		})
+	}))
+	defer mockAI.Close()
+
+	dir := t.TempDir()
+	store, err := NewStore(filepath.Join(dir, "child_ai.db"), filepath.Join(dir, "rel"))
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	defer store.Close()
+
+	app := NewAppServer(store, "")
+	ts := httptest.NewServer(app)
+	defer func() {
+		app.WaitAIBackground()
+		ts.Close()
+	}()
+
+	pStr := func(s string) *string { return &s }
+	pBool := func(b bool) *bool { return &b }
+	if _, err := store.SaveAISettings(AISettingsInput{
+		Provider: pStr("qwen"),
+		Enabled:  pBool(true),
+		APIKey:   pStr("sk-child-ai-key"),
+		Model:    pStr("qwen3.8-flash"),
+		BaseURL:  pStr(mockAI.URL),
+	}); err != nil {
+		t.Fatalf("SaveAISettings failed: %v", err)
+	}
+
+	st, reg := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName":    "全套AI体验家",
+		"displayName":   "妈妈",
+		"username":      "all_ai_mom",
+		"password":      "pass1234",
+		"childName":     "柚子",
+		"childUsername": "all_ai_kid",
+		"childPassword": "kid1234",
+	})
+	if st != 201 {
+		t.Fatalf("register-family failed: %d %+v", st, reg)
+	}
+	momTok := reg["token"].(string)
+
+	st, kLogin := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{
+		"username": "all_ai_kid", "password": "kid1234",
+	})
+	if st != 200 {
+		t.Fatalf("kid login failed: %d %+v", st, kLogin)
+	}
+	kidTok := kLogin["token"].(string)
+	today := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
+	_, _ = doJSON(t, ts, "POST", "/api/child/starter-pet", kidTok, map[string]any{"speciesId": "b0", "date": today})
+
+	// 1. 家长推送定制主题题库 -> 孩子端 /api/child/questions 应优先包含 is_custom 题与 ai_enabled=true
+	st, pushRes := doJSON(t, ts, "POST", "/api/parent/ai/quiz-push", momTok, map[string]any{
+		"topic":      "20以内退位减法",
+		"age":        7,
+		"difficulty": "normal",
+		"questions": []map[string]any{
+			{"category": "家长定制", "question": "15 - 8 等于几？", "options": []string{"7", "6", "8"}, "answer_idx": 0, "explain": "15-5-3=7"},
+			{"category": "家长定制", "question": "13 - 6 等于几？", "options": []string{"7", "8", "5"}, "answer_idx": 0, "explain": "13-3-3=7"},
+		},
+	})
+	if st != 201 || int(pushRes["saved_count"].(float64)) != 2 {
+		t.Fatalf("quiz-push failed: %d %+v", st, pushRes)
+	}
+	pushedList := pushRes["questions"].([]any)
+	firstCustomID := pushedList[0].(map[string]any)["id"].(string)
+
+	st, childQRes := doJSON(t, ts, "GET", "/api/child/questions?age=7&difficulty=normal&limit=20", kidTok, nil)
+	if st != 200 || childQRes["ai_enabled"] != true || int(childQRes["custom_count"].(float64)) != 2 {
+		t.Fatalf("expected child questions with ai_enabled & custom_count=2, got %d %+v", st, childQRes)
+	}
+	childQs := childQRes["questions"].([]any)
+	if len(childQs) == 0 || childQs[0].(map[string]any)["is_custom"] != true {
+		t.Fatalf("expected parent custom quiz question prioritized at index 0, got %+v", childQs)
+	}
+
+	st, delRes := doJSON(t, ts, "DELETE", "/api/parent/custom-questions/"+firstCustomID, momTok, nil)
+	if st != 200 || len(delRes["questions"].([]any)) != 1 {
+		t.Fatalf("delete custom question failed: %d %+v", st, delRes)
+	}
+
+	// 2. 孩子端 AI Boss 题并发生成 + 预生成缓存命中
+	st, aiGen1 := doJSON(t, ts, "POST", "/api/child/ai/quiz-generate", kidTok, map[string]any{"count": 2})
+	if st != 200 || aiGen1["cached"] != false || len(aiGen1["questions"].([]any)) != 2 {
+		t.Fatalf("child ai quiz-generate #1 failed: %d %+v", st, aiGen1)
+	}
+	app.WaitAIBackground()
+	st, aiGen2 := doJSON(t, ts, "POST", "/api/child/ai/quiz-generate", kidTok, map[string]any{"count": 2})
+	if st != 200 || aiGen2["cached"] != true || len(aiGen2["questions"].([]any)) != 2 {
+		t.Fatalf("expected child ai quiz-generate #2 to hit prefetch cache, got %d %+v", st, aiGen2)
+	}
+	app.WaitAIBackground()
+
+	// 3. 孩子端错题 AI 讲解
+	st, expRes := doJSON(t, ts, "POST", "/api/child/ai/quiz-explain", kidTok, map[string]any{
+		"question": "8 - 3 = ?", "options": []string{"5", "4", "6"}, "answerIdx": 0, "chosen": "4",
+	})
+	if st != 200 || expRes["ai_generated"] != true || !strings.Contains(expRes["explain"].(string), "5") {
+		t.Fatalf("child quiz-explain failed: %d %+v", st, expRes)
+	}
+
+	// 4. 拍照打卡异步 AI 初审评语应同步出现在 /api/child/state.logs[].ai_review
+	_, taskRes := doJSON(t, ts, "POST", "/api/parent/tasks", momTok, map[string]any{"label": "练字打卡", "pts": 5, "scope": "all", "require_photo": true})
+	taskID := taskRes["id"].(string)
+	tinyPNG := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	st, ckRes := doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{"taskId": taskID, "date": today, "photoData": tinyPNG})
+	if st != 200 {
+		t.Fatalf("photo checkin failed: %d %+v", st, ckRes)
+	}
+	app.WaitAIBackground()
+
+	// 5. 拍立得拍照后异步生成 AI 成长日记配文 + 支持主动刷新配文
+	st, phoRes := doJSON(t, ts, "POST", "/api/child/polaroid", kidTok, map[string]any{"note": "认真的一天", "date": today})
+	if st != 200 {
+		t.Fatalf("polaroid failed: %d %+v", st, phoRes)
+	}
+	phoID := phoRes["photo"].(map[string]any)["id"].(string)
+	app.WaitAIBackground()
+
+	st, stateRes := doJSON(t, ts, "GET", "/api/child/state?date="+today, kidTok, nil)
+	if st != 200 {
+		t.Fatalf("get child state failed: %d", st)
+	}
+	logsArr := stateRes["logs"].([]any)
+	foundReview := false
+	for _, rawLog := range logsArr {
+		lm := rawLog.(map[string]any)
+		if rev, ok := lm["ai_review"].(map[string]any); ok && strings.Contains(rev["comment"].(string), "字迹工整") {
+			foundReview = true
+		}
+	}
+	if !foundReview {
+		t.Fatalf("expected child state logs to expose ai_review comment, got %+v", logsArr)
+	}
+	pols := stateRes["polaroids"].([]any)
+	if len(pols) == 0 || !strings.Contains(pols[0].(map[string]any)["ai_caption"].(string), "团子") {
+		t.Fatalf("expected polaroid to persist auto ai_caption, got %+v", pols)
+	}
+
+	st, capRes := doJSON(t, ts, "POST", "/api/child/ai/polaroid-caption", kidTok, map[string]any{"polaroidId": phoID})
+	if st != 200 || capRes["ai_generated"] != true || !strings.Contains(capRes["ai_caption"].(string), "闪闪发光") {
+		t.Fatalf("polaroid-caption endpoint failed: %d %+v", st, capRes)
+	}
+}

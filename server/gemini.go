@@ -759,6 +759,54 @@ func (c *GeminiClient) GeneratePetReply(
 	return reply, err
 }
 
+// GeneratePolaroidCaption 为孩子与宠物的每日合影拍立得生成一句温暖简洁的成长日记配文。
+func (c *GeminiClient) GeneratePolaroidCaption(
+	ctx context.Context,
+	cfg AISettings,
+	childName string,
+	petName string,
+	speciesName string,
+	levelName string,
+	photoDate string,
+	doneLabels []string,
+	note string,
+) (string, error) {
+	if childName == "" {
+		childName = "小主人"
+	}
+	if petName == "" {
+		petName = "小宠物"
+	}
+	doneSummary := "坚持和小伙伴打卡成长"
+	if len(doneLabels) > 0 {
+		if len(doneLabels) > 4 {
+			doneLabels = doneLabels[:4]
+		}
+		doneSummary = strings.Join(doneLabels, "、")
+	}
+	noteHint := strings.TrimSpace(note)
+	if noteHint == "" {
+		noteHint = "每日成长纪念"
+	}
+	prompt := fmt.Sprintf(`日期：%s
+孩子：%s，电子萌宠：%s（品种：%s，阶段：%s）
+今日完成亮点：%s
+合影留言：%s
+
+请用萌宠或成长日记的口吻，写一句简短温暖的拍立得日记配文（18~36字，适合直接印在照片下方，带1个可爱Emoji，不要Markdown和引号）。`,
+		photoDate, childName, petName, speciesName, levelName, doneSummary, noteHint)
+
+	caption, _, err := c.complete(
+		ctx,
+		cfg,
+		"你是「成长小伙伴」里的日记小精灵，擅长用一句话记录孩子和萌宠每天值得珍藏的进步瞬间。",
+		prompt,
+		"",
+		100,
+	)
+	return strings.Trim(strings.TrimSpace(caption), "\"“”'"), err
+}
+
 func (c *GeminiClient) ExplainQuizQuestion(
 	ctx context.Context,
 	cfg AISettings,

@@ -142,6 +142,51 @@ func (a *AppServer) launchCheckinPhotoAutoReview(familyID, logID string) {
 	}()
 }
 
+func (a *AppServer) launchPolaroidAICaption(familyID, childID, polaroidID, photoDate, note string, st *ChildStateDTO) {
+	if a.gemini == nil || !a.store.IsGeminiReady() || strings.TrimSpace(polaroidID) == "" || st == nil {
+		return
+	}
+	a.aiBgWg.Add(1)
+	go func() {
+		defer a.aiBgWg.Done()
+		cfg, err := a.store.GetAISettings()
+		if err != nil || !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
+			return
+		}
+		doneMap := make(map[string]bool)
+		for _, id := range st.TodayDoneIDs {
+			doneMap[id] = true
+		}
+		doneLabels := make([]string, 0, len(st.Tasks))
+		for _, t := range st.Tasks {
+			if doneMap[t.ID] && strings.TrimSpace(t.Label) != "" {
+				doneLabels = append(doneLabels, t.Label)
+			}
+		}
+		speciesName := "小宠物"
+		if st.Child.ActiveCompanion != nil {
+			for _, sp := range st.Catalog {
+				if sp.ID == *st.Child.ActiveCompanion {
+					speciesName = sp.Name
+					break
+				}
+			}
+		}
+		lvIdx := LevelForXP(st.Child.XP)
+		lvName := "成长中"
+		if lvIdx >= 0 && lvIdx < len(Levels) {
+			lvName = Levels[lvIdx].Name
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		capText, err := a.gemini.GeneratePolaroidCaption(ctx, cfg, st.Child.Name, st.Child.PetName, speciesName, lvName, photoDate, doneLabels, note)
+		if err != nil || strings.TrimSpace(capText) == "" {
+			return
+		}
+		_ = a.store.UpdatePolaroidAICaption(familyID, childID, polaroidID, capText)
+	}()
+}
+
 type changelogEntry struct {
 	Date        string   `json:"date"`
 	Title       string   `json:"title"`
@@ -913,7 +958,32 @@ func (a *AppServer) handleChildAPI(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		list := QueryOnlineQuestionsWithExclude(age, diff, limit, excludeIDs)
+		customList := a.store.QueryCustomQuizForChild(auth.FamilyID, diff, excludeIDs, 6)
+		baseList := QueryOnlineQuestionsWithExclude(age, diff, limit, excludeIDs)
+		list := make([]QuizQuestion, 0, limit)
+		seenQ := make(map[string]bool)
+		for _, q := range customList {
+			qt := strings.TrimSpace(q.Question)
+			if qt == "" || seenQ[qt] {
+				continue
+			}
+			seenQ[qt] = true
+			list = append(list, q)
+			if len(list) >= limit {
+				break
+			}
+		}
+		for _, q := range baseList {
+			if len(list) >= limit {
+				break
+			}
+			qt := strings.TrimSpace(q.Question)
+			if qt == "" || seenQ[qt] {
+				continue
+			}
+			seenQ[qt] = true
+			list = append(list, q)
+		}
 		ageGroup, ageLabel := AgeGroupForAge(age)
 		writeJSON(w, 200, map[string]any{
 			"age":              age,
@@ -922,6 +992,8 @@ func (a *AppServer) handleChildAPI(w http.ResponseWriter, r *http.Request) {
 			"difficulty":       diff,
 			"difficulty_label": DifficultyLabelZh(diff),
 			"total_curated":    len(onlineCuratedBank),
+			"custom_count":     len(customList),
+			"ai_enabled":       a.store.IsGeminiReady(),
 			"questions":        list,
 		})
 		return
@@ -1182,10 +1254,14 @@ func (a *AppServer) handleChildAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		todayStr := sanitizeDate(mapStr(body, "date"))
-		photo, st, err := a.store.TakePolaroid(auth.FamilyID, targetChildID, mapInt(body, "avatarIdx", 0), mapStr(body, "note"), todayStr)
+		noteStr := mapStr(body, "note")
+		photo, st, err := a.store.TakePolaroid(auth.FamilyID, targetChildID, mapInt(body, "avatarIdx", 0), noteStr, todayStr)
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
+		}
+		if pid, _ := photo["id"].(string); pid != "" {
+			a.launchPolaroidAICaption(auth.FamilyID, targetChildID, pid, todayStr, noteStr, st)
 		}
 		writeJSON(w, 200, map[string]any{"photo": photo, "state": st})
 		return
@@ -1514,6 +1590,7 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 	}
 
 	if m == http.MethodPost && p == "/api/child/ai/quiz-generate" {
+		started := time.Now()
 		body, _ := readJSONMap(r, 0)
 		age, diff := a.store.GetChildQuizProfile(familyID, childID)
 		if aOpt := mapInt(body, "age", 0); aOpt > 0 {
@@ -1530,15 +1607,110 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
-		qs, err := a.gemini.GenerateQuizQuestionsWithHistory(r.Context(), cfg, "child:"+childID, age, diff, topic, count, exList)
-		if err != nil {
-			writeAIError(w, err)
-			return
+		scopeKey := "child:" + childID
+		var qs []QuizQuestion
+		cached := false
+		if topic == "" && count >= 2 {
+			if pre, ok := a.gemini.PopPrefetchedQuiz(scopeKey, age, diff, cfg); ok && len(pre) > 0 {
+				qs = pre
+				cached = true
+			}
+		}
+		if !cached {
+			qs, err = a.gemini.GenerateQuizQuestionsWithHistory(r.Context(), cfg, scopeKey, age, diff, topic, count, exList)
+			if err != nil {
+				writeAIError(w, err)
+				return
+			}
+		}
+		if topic == "" && count >= 2 {
+			a.launchQuizPrefetch(scopeKey, age, diff, count, cfg)
 		}
 		writeJSON(w, 200, map[string]any{
 			"questions":    qs,
 			"model":        cfg.Model,
+			"cached":       cached,
+			"latency_ms":   time.Since(started).Milliseconds(),
 			"ai_generated": true,
+		})
+		return
+	}
+
+	if m == http.MethodPost && p == "/api/child/ai/polaroid-caption" {
+		body, _ := readJSONMap(r, 0)
+		pid := strings.TrimSpace(mapStr(body, "polaroidId"))
+		st, err := a.store.GetChildState(familyID, childID, serverToday())
+		if err != nil {
+			writeJSON(w, 404, map[string]string{"error": "孩子档案不存在"})
+			return
+		}
+		var target *PolaroidDTO
+		for i := range st.Polaroids {
+			if pid == "" || st.Polaroids[i].ID == pid {
+				target = &st.Polaroids[i]
+				break
+			}
+		}
+		if target == nil {
+			writeJSON(w, 404, map[string]string{"error": "未找到对应的拍立得合影"})
+			return
+		}
+		fallbackCap := target.PhotoDate + " · 和" + nonEmpty(target.PetName, "小伙伴") + "一起留住闪闪发光的成长瞬间！"
+		cfg, cfgErr := a.store.GetAISettings()
+		if cfgErr != nil || !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
+			writeJSON(w, 200, map[string]any{
+				"polaroid_id":  target.ID,
+				"ai_caption":   fallbackCap,
+				"ai_generated": false,
+			})
+			return
+		}
+		doneMap := make(map[string]bool)
+		for _, id := range st.TodayDoneIDs {
+			doneMap[id] = true
+		}
+		var doneLabels []string
+		for _, t := range st.Tasks {
+			if doneMap[t.ID] && strings.TrimSpace(t.Label) != "" {
+				doneLabels = append(doneLabels, t.Label)
+			}
+		}
+		speciesName := "小宠物"
+		for _, sp := range st.Catalog {
+			if sp.ID == target.PetRef {
+				speciesName = sp.Name
+				break
+			}
+		}
+		lvName := "成长中"
+		if target.PetLv >= 0 && target.PetLv < len(Levels) {
+			lvName = Levels[target.PetLv].Name
+		}
+		capText, aiErr := a.gemini.GeneratePolaroidCaption(
+			r.Context(),
+			cfg,
+			st.Child.Name,
+			nonEmpty(target.PetName, st.Child.PetName),
+			speciesName,
+			lvName,
+			target.PhotoDate,
+			doneLabels,
+			target.Note,
+		)
+		if aiErr != nil || strings.TrimSpace(capText) == "" {
+			writeJSON(w, 200, map[string]any{
+				"polaroid_id":  target.ID,
+				"ai_caption":   fallbackCap,
+				"ai_generated": false,
+			})
+			return
+		}
+		_ = a.store.UpdatePolaroidAICaption(familyID, childID, target.ID, capText)
+		writeJSON(w, 200, map[string]any{
+			"polaroid_id":  target.ID,
+			"ai_caption":   capText,
+			"ai_generated": true,
+			"model":        cfg.Model,
 		})
 		return
 	}
@@ -2279,6 +2451,57 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 			"total_curated":    len(onlineCuratedBank),
 			"questions":        list,
 		})
+		return
+	}
+
+	if m == http.MethodGet && p == "/api/parent/custom-questions" {
+		list, err := a.store.ListCustomQuizQuestions(fid)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"questions": list})
+		return
+	}
+
+	if m == http.MethodPost && p == "/api/parent/ai/quiz-push" {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 512*1024))
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": "读取请求体失败"})
+			return
+		}
+		var req struct {
+			Topic      string         `json:"topic"`
+			Age        int            `json:"age"`
+			Difficulty string         `json:"difficulty"`
+			Questions  []QuizQuestion `json:"questions"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "无效的 JSON 请求体"})
+			return
+		}
+		saved, err := a.store.SaveCustomQuizQuestions(fid, req.Topic, req.Age, req.Difficulty, req.Questions)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		all, _ := a.store.ListCustomQuizQuestions(fid)
+		writeJSON(w, 201, map[string]any{
+			"saved_count": len(saved),
+			"saved":       saved,
+			"questions":   all,
+		})
+		return
+	}
+
+	if m == http.MethodDelete && strings.HasPrefix(p, "/api/parent/custom-questions/") {
+		qid := strings.TrimPrefix(p, "/api/parent/custom-questions/")
+		if err := a.store.DeleteCustomQuizQuestion(fid, qid); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		all, _ := a.store.ListCustomQuizQuestions(fid)
+		writeJSON(w, 200, map[string]any{"ok": true, "questions": all})
 		return
 	}
 

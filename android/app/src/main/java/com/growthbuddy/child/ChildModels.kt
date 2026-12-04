@@ -84,7 +84,8 @@ data class CheckinLog(
     val actualDuration: Int?,
     val hasPhoto: Boolean,
     val photoUrl: String,
-    val checkinDate: String
+    val checkinDate: String,
+    val aiReviewComment: String = ""
 )
 
 data class PolaroidItem(
@@ -95,7 +96,8 @@ data class PolaroidItem(
     val petName: String = "",
     val petLv: Int,
     val photoDate: String,
-    val note: String
+    val note: String,
+    val aiCaption: String = ""
 )
 
 data class ChildState(
@@ -236,7 +238,8 @@ object GrowthMeta {
                     actualDuration = if (l.isNull("actual_duration")) null else l.optInt("actual_duration"),
                     hasPhoto = l.optBoolean("has_photo", false),
                     photoUrl = l.optString("photo_url", ""),
-                    checkinDate = cDate
+                    checkinDate = cDate,
+                    aiReviewComment = l.optJSONObject("ai_review")?.optString("comment", "") ?: ""
                 )
             )
         }
@@ -284,7 +287,8 @@ object GrowthMeta {
                     petName = p.optString("pet_name", ""),
                     petLv = p.optInt("pet_lv", 0),
                     photoDate = p.optString("photo_date", ""),
-                    note = p.optString("note", "")
+                    note = p.optString("note", ""),
+                    aiCaption = p.optString("ai_caption", "")
                 )
             )
         }

@@ -5,6 +5,9 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -560,6 +563,16 @@ class DexActivity : AppCompatActivity() {
                         setTextColor(0xFF8A7E6E.toInt())
                     })
                 }
+                if (p.aiCaption.isNotEmpty()) {
+                    frame.addView(TextView(this).apply {
+                        text = "✨ ${p.aiCaption}"
+                        textSize = 10.5f
+                        maxLines = 2
+                        ellipsize = TextUtils.TruncateAt.END
+                        setTextColor(0xFFB8621B.toInt())
+                        setPadding(0, dp(3), 0, 0)
+                    })
+                }
                 frame.setOnClickListener {
                     showPolaroidPreviewDialog(p, st.catalog)
                 }
@@ -628,6 +641,87 @@ class DexActivity : AppCompatActivity() {
                 setPadding(0, dp(4), 0, 0)
             })
         }
+
+        val diaryBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(0xFFFFF8EC.toInt())
+                setStroke(dp(1), 0xFFF1DCB8.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
+        }
+        val tvDiary = TextView(this).apply {
+            text = if (p.aiCaption.isNotEmpty()) "✨ 成长日记：${p.aiCaption}" else "✨ 点下方「AI 写配文」，为这张合影生成一句专属日记卡片语~"
+            textSize = 12.5f
+            setTextColor(if (p.aiCaption.isNotEmpty()) 0xFF7A4815.toInt() else 0xFF8A7E6E.toInt())
+            setLineSpacing(3f, 1.15f)
+        }
+        diaryBox.addView(tvDiary)
+        frame.addView(diaryBox)
+
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(10)
+            }
+        }
+        val btnGenCap = Button(this).apply {
+            text = if (p.aiCaption.isNotEmpty()) "✨ 换一句配文" else "✨ AI 写配文"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(0xFFE08A2E.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f)
+        }
+        val btnSpeakCap = Button(this).apply {
+            text = "🔊 朗读"
+            textSize = 12f
+            isAllCaps = false
+            setTextColor(0xFF2F6B4F.toInt())
+            background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(0xFFE8F2EC.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(76), dp(36)).apply { marginStart = dp(8) }
+        }
+        btnGenCap.setOnClickListener {
+            btnGenCap.isEnabled = false
+            btnGenCap.text = "⏳ 生成中..."
+            api.request("POST", "/api/child/ai/polaroid-caption", JSONObject().put("polaroidId", p.id)) { res ->
+                btnGenCap.isEnabled = true
+                btnGenCap.text = "✨ 换一句配文"
+                val cap = res.json?.optString("ai_caption", "")?.trim().orEmpty()
+                if (res.ok && cap.isNotEmpty()) {
+                    tvDiary.text = "✨ 成长日记：$cap"
+                    tvDiary.setTextColor(0xFF7A4815.toInt())
+                    hasChangedState = true
+                    setResult(RESULT_OK)
+                    loadState()
+                    if (!sound.isMuted()) {
+                        sound.speak(cap)
+                    }
+                } else {
+                    Toast.makeText(this, res.error ?: "生成配文失败", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        btnSpeakCap.setOnClickListener {
+            val txt = tvDiary.text.toString().removePrefix("✨ 成长日记：").trim()
+            if (txt.isNotEmpty() && !sound.isMuted()) {
+                sound.speak(txt)
+            }
+        }
+        actionRow.addView(btnGenCap)
+        actionRow.addView(btnSpeakCap)
+        frame.addView(actionRow)
         root.addView(frame)
 
         AlertDialog.Builder(this)
@@ -654,6 +748,9 @@ class DexActivity : AppCompatActivity() {
                     renderDex(ns)
                     renderPolaroids(ns)
                 } ?: loadState()
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (!isFinishing && !isDestroyed) loadState()
+                }, 3500L)
                 Toast.makeText(this, "📷 今日合影已珍藏到纪念墙！", Toast.LENGTH_SHORT).show()
             } else {
                 sound.playError()

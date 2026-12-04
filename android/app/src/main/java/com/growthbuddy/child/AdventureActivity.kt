@@ -18,6 +18,7 @@ import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.growthbuddy.child.databinding.ActivityAdventureBinding
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -33,7 +34,10 @@ data class QuizItem(
     val options: List<String>,
     val answerIdx: Int,
     val difficulty: String = "normal",
-    val id: String = ""
+    val id: String = "",
+    val explain: String = "",
+    val isCustom: Boolean = false,
+    val isAiBoss: Boolean = false
 )
 
 /**
@@ -54,6 +58,7 @@ class AdventureActivity : AppCompatActivity() {
     }
 
     private lateinit var binding: ActivityAdventureBinding
+    private lateinit var api: ApiClient
     private lateinit var sound: NativeSoundEngine
     private val io = Executors.newSingleThreadExecutor()
 
@@ -75,6 +80,10 @@ class AdventureActivity : AppCompatActivity() {
     private var adventureXpLimit: Int = 10
     private var serverAgeLabel: String = ""
     private var petDisplayName: String = "你的宠物"
+    private var aiEnabled: Boolean = false
+    private var aiBossFetchInFlight: Boolean = false
+    private var lastWrongChoice: String = ""
+    private var explainLoading: Boolean = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var questionShownAtMs: Long = 0L
@@ -94,6 +103,7 @@ class AdventureActivity : AppCompatActivity() {
         binding = ActivityAdventureBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        api = ApiClient(this)
         sound = NativeSoundEngine(this)
         val petStage = intent.getIntExtra(EXTRA_PET_STAGE, 0).coerceIn(0, 5)
         val petAsleep = intent.getBooleanExtra(EXTRA_PET_ASLEEP, false)
@@ -118,6 +128,13 @@ class AdventureActivity : AppCompatActivity() {
         binding.btnDiffEasy.setOnClickListener { switchDifficulty("easy") }
         binding.btnDiffNormal.setOnClickListener { switchDifficulty("normal") }
         binding.btnDiffHard.setOnClickListener { switchDifficulty("hard") }
+        binding.btnQuizExplainAsk.setOnClickListener { requestAiQuizExplanation() }
+        binding.btnQuizExplainSpeak.setOnClickListener {
+            val txt = binding.tvQuizExplainBody.text.toString().trim()
+            if (txt.isNotEmpty() && !sound.isMuted()) {
+                sound.speak(txt)
+            }
+        }
 
         updateDifficultyChips()
         updateHpUi()
@@ -294,6 +311,7 @@ class AdventureActivity : AppCompatActivity() {
                     val root = JSONObject(body)
                     val arr = root.optJSONArray("questions")
                     val fetchedAgeLabel = root.optString("age_label", "${reqAge}岁")
+                    val serverAiEnabled = root.optBoolean("ai_enabled", false)
                     if (arr != null && arr.length() > 0) {
                         val loaded = mutableListOf<QuizItem>()
                         for (i in 0 until arr.length()) {
@@ -309,31 +327,42 @@ class AdventureActivity : AppCompatActivity() {
                                         options = opts,
                                         answerIdx = o.optInt("answer_idx", 0),
                                         difficulty = o.optString("difficulty", reqDiff),
-                                        id = o.optString("id", "")
+                                        id = o.optString("id", ""),
+                                        explain = o.optString("explain", ""),
+                                        isCustom = o.optBoolean("is_custom", false),
+                                        isAiBoss = false
                                     )
                                 )
                             }
                         }
                         if (loaded.isNotEmpty()) {
-                            loaded.shuffle()
+                            // 家长推送的定制闯关题保持优先靠前出现，普通大题库打乱混排
+                            val customs = loaded.filter { it.isCustom }.toMutableList()
+                            val normals = loaded.filter { !it.isCustom }.toMutableList().apply { shuffle() }
+                            val merged = customs + normals
                             runOnUiThread {
                                 if (currentDiff != reqDiff) return@runOnUiThread
+                                aiEnabled = serverAiEnabled
                                 this@AdventureActivity.serverAgeLabel = fetchedAgeLabel.ifBlank { "${reqAge}岁" }
                                 updateDifficultyChips()
                                 val existingTexts = questions.map { it.question }.toSet()
-                                val unseen = loaded.filter {
+                                val unseen = merged.filter {
                                     !seenQuestionTexts.contains(it.question) && !existingTexts.contains(it.question)
                                 }
                                 if (appendMode) {
-                                    questions.addAll(if (unseen.isNotEmpty()) unseen else loaded)
+                                    questions.addAll(if (unseen.isNotEmpty()) unseen else merged)
                                 } else {
                                     questions.clear()
-                                    questions.addAll(if (unseen.isNotEmpty()) unseen else loaded)
+                                    questions.addAll(if (unseen.isNotEmpty()) unseen else merged)
                                     qIndex = 0
                                     if (monsterHp > 0) {
                                         showCurrentQuestion()
+                                        val customHint = if (customs.isNotEmpty()) "含 ${customs.size} 道爸妈定制题 · " else ""
                                         val diffHint = if (reqDiff == "hard") "进阶挑战（含英语与数学拓展）" else "${diffLabel(reqDiff)}难度"
-                                        binding.tvAdvStatus.text = "大题库已就绪（${diffHint}），答对充能击败怪兽！"
+                                        binding.tvAdvStatus.text = "${customHint}大题库已就绪（${diffHint}），答对充能击败怪兽！"
+                                    }
+                                    if (aiEnabled) {
+                                        fetchAiBossQuestions()
                                     }
                                 }
                             }
@@ -404,7 +433,29 @@ class AdventureActivity : AppCompatActivity() {
             }
         }
         seenQuestionTexts.add(q.question)
-        binding.tvQuizCat.text = "${q.category} · ${diffLabel(q.difficulty)}"
+        lastWrongChoice = ""
+        explainLoading = false
+        binding.btnQuizExplainAsk.visibility = View.GONE
+        binding.btnQuizExplainAsk.isEnabled = true
+        binding.llQuizExplainCard.visibility = View.GONE
+
+        when {
+            q.isCustom -> {
+                binding.tvQuizCat.text = "👨‍👩‍👧 爸妈定制 · ${q.category}"
+                binding.tvQuizCat.setTextColor(Color.parseColor("#4338CA"))
+                binding.tvQuizCat.setBackgroundColor(Color.parseColor("#EEF2FF"))
+            }
+            q.isAiBoss -> {
+                binding.tvQuizCat.text = "✨ AI 奇思妙想 Boss 题（双倍重击） · ${q.category}"
+                binding.tvQuizCat.setTextColor(Color.parseColor("#B8621B"))
+                binding.tvQuizCat.setBackgroundColor(Color.parseColor("#FFF4E5"))
+            }
+            else -> {
+                binding.tvQuizCat.text = "${q.category} · ${diffLabel(q.difficulty)}"
+                binding.tvQuizCat.setTextColor(Color.parseColor("#2F6B4F"))
+                binding.tvQuizCat.setBackgroundColor(Color.parseColor("#E8F2EC"))
+            }
+        }
         binding.tvQuizQuestion.text = q.question
 
         val btns = listOf(binding.btnOpt0, binding.btnOpt1, binding.btnOpt2)
@@ -421,31 +472,118 @@ class AdventureActivity : AppCompatActivity() {
         resetChargeClock()
     }
 
+    /**
+     * 后台异步悄悄请求 2 道 AI 新题注入本局后续关卡，不阻塞开局秒开手感。
+     */
+    private fun fetchAiBossQuestions() {
+        if (!aiEnabled || aiBossFetchInFlight || isFinishing || isDestroyed) return
+        aiBossFetchInFlight = true
+        val reqDiff = currentDiff
+        val payload = JSONObject().apply {
+            put("age", childAge)
+            put("difficulty", reqDiff)
+            put("count", 2)
+            put("excludeQuestions", JSONArray(seenQuestionTexts.toList().takeLast(12)))
+        }
+        api.request("POST", "/api/child/ai/quiz-generate", payload) { res ->
+            aiBossFetchInFlight = false
+            if (isFinishing || isDestroyed || !res.ok || res.json == null || reqDiff != currentDiff) return@request
+            val arr = res.json.optJSONArray("questions") ?: return@request
+            val existingTexts = questions.map { it.question }.toSet()
+            val aiItems = mutableListOf<QuizItem>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val optsArr = o.optJSONArray("options") ?: continue
+                val opts = (0 until optsArr.length()).map { optsArr.optString(it, "") }.filter { it.isNotBlank() }
+                val qt = o.optString("question", "").trim()
+                if (opts.size >= 2 && qt.isNotBlank() && !existingTexts.contains(qt) && !seenQuestionTexts.contains(qt)) {
+                    aiItems.add(
+                        QuizItem(
+                            category = o.optString("category", "AI趣题"),
+                            question = qt,
+                            options = opts,
+                            answerIdx = o.optInt("answer_idx", 0),
+                            difficulty = reqDiff,
+                            id = o.optString("id", ""),
+                            explain = o.optString("explain", ""),
+                            isCustom = false,
+                            isAiBoss = true
+                        )
+                    )
+                }
+            }
+            if (aiItems.isNotEmpty() && monsterHp > 0) {
+                val insertAt = minOf(qIndex + 1, questions.size)
+                questions.addAll(insertAt, aiItems)
+            }
+        }
+    }
+
+    /**
+     * 孩子答错后主动点击「听小老师讲讲」：调用 AI 错题讲解接口（若未开启 AI 则返回本地温和提示）并用语音朗读。
+     */
+    private fun requestAiQuizExplanation() {
+        if (questions.isEmpty() || explainLoading) return
+        val q = questions[qIndex % questions.size]
+        explainLoading = true
+        binding.btnQuizExplainAsk.visibility = View.GONE
+        binding.llQuizExplainCard.visibility = View.VISIBLE
+        binding.tvQuizExplainTitle.text = if (aiEnabled) "💡 AI 小老师正在思考怎么讲最容易懂..." else "💡 小老师来给你提示"
+        binding.tvQuizExplainBody.text = "稍等片刻，马上就好~"
+
+        val payload = JSONObject().apply {
+            put("question", q.question)
+            put("options", JSONArray(q.options))
+            put("answerIdx", q.answerIdx)
+            put("chosen", lastWrongChoice)
+            put("age", childAge)
+        }
+        api.request("POST", "/api/child/ai/quiz-explain", payload) { res ->
+            explainLoading = false
+            if (isFinishing || isDestroyed) return@request
+            val rightAns = q.options.getOrNull(q.answerIdx).orEmpty()
+            val fallbackText = q.explain.ifBlank {
+                "正确答案是「$rightAns」。再读一遍题干关键词就能找到线索啦，下题继续冲！"
+            }
+            val serverExplain = res.json?.optString("explain", "")?.trim().orEmpty()
+            val isAi = res.ok && (res.json?.optBoolean("ai_generated", false) == true) && serverExplain.isNotEmpty()
+            val finalExplain = if (serverExplain.isNotEmpty()) serverExplain else fallbackText
+            binding.tvQuizExplainTitle.text = if (isAi) "💡 AI 小老师温柔讲解" else "💡 解题小贴士"
+            binding.tvQuizExplainBody.text = finalExplain
+            if (!sound.isMuted()) {
+                sound.speak(finalExplain)
+            }
+        }
+    }
+
     private fun submitAnswer(choiceIdx: Int) {
         if (busy || monsterHp <= 0 || petHp <= 0 || questions.isEmpty()) return
         val q = questions[qIndex % questions.size]
         val answerCostMs = (SystemClock.uptimeMillis() - questionShownAtMs).coerceAtLeast(0L)
         if (choiceIdx == q.answerIdx) {
             busy = true
-            val isFatal = (monsterHp - 1) <= 0
+            binding.btnQuizExplainAsk.visibility = View.GONE
+            binding.llQuizExplainCard.visibility = View.GONE
+            val dmg = if (q.isAiBoss) 2 else 1
+            val nextMonsterHp = (monsterHp - dmg).coerceAtLeast(0)
+            val isFatal = nextMonsterHp == 0
             val isFastCrit = answerCostMs <= fastCritThresholdMs()
             if (isFastCrit) fastCritCountInRound += 1
             binding.pbSlimeCharge.progress = 0
-            binding.tvAdvStatus.text = if (isFastCrit) {
-                "⚡ 反应神速！${petDisplayName}发动「闪电暴击」！"
-            } else {
-                "⚡ 答对了！${petDisplayName}蓄力发动元气暴击！"
+            binding.tvAdvStatus.text = when {
+                q.isAiBoss -> "✨ AI Boss 题答对！${petDisplayName}打出双倍元气重击！"
+                isFastCrit -> "⚡ 反应神速！${petDisplayName}发动「闪电暴击」！"
+                else -> "⚡ 答对了！${petDisplayName}蓄力发动元气暴击！"
             }
             binding.advBattleStage.triggerAttack(
                 isFinishingBlow = isFatal,
-                isLightningCrit = isFastCrit,
+                isLightningCrit = isFastCrit || q.isAiBoss,
                 onHit = {
                     sound.playFeed()
-                    val previewHp = (monsterHp - 1).coerceAtLeast(0)
-                    binding.advBattleStage.setMonsterHp(previewHp, maxHp)
+                    binding.advBattleStage.setMonsterHp(nextMonsterHp, maxHp)
                 },
                 onWin = {
-                    monsterHp = (monsterHp - 1).coerceAtLeast(0)
+                    monsterHp = nextMonsterHp
                     binding.advBattleStage.setMonsterHp(monsterHp, maxHp)
                     updateHpUi()
                     busy = false
@@ -462,20 +600,21 @@ class AdventureActivity : AppCompatActivity() {
                     } else {
                         sound.playPat()
                         advanceToNextUnseenQuestion()
-                        binding.tvAdvStatus.text = if (isFastCrit) {
-                            "⚡ 闪电暴击命中！再答对 $monsterHp 题就能击败史莱姆！"
-                        } else {
-                            "命中！再答对 $monsterHp 题就能击败史莱姆！"
+                        binding.tvAdvStatus.text = when {
+                            q.isAiBoss -> "✨ 双倍重击命中！再答对 $monsterHp 题就能击败史莱姆！"
+                            isFastCrit -> "⚡ 闪电暴击命中！再答对 $monsterHp 题就能击败史莱姆！"
+                            else -> "命中！再答对 $monsterHp 题就能击败史莱姆！"
                         }
                     }
                 }
             )
         } else {
             wrongCountInRound += 1
+            lastWrongChoice = q.options.getOrNull(choiceIdx).orEmpty()
             triggerSlimeCounterAttack(
                 attackLabel = "反击泡泡!",
                 advanceQuestion = false,
-                reasonText = "🫧 答错啦，史莱姆吐出了反击泡泡！别灰心，再仔细想想~"
+                reasonText = "🫧 答错啦，再想想看，或点下方「💡 听小老师讲一讲」哦~"
             )
         }
     }
@@ -507,6 +646,9 @@ class AdventureActivity : AppCompatActivity() {
                         advanceToNextUnseenQuestion()
                     } else {
                         resetChargeClock()
+                        if (lastWrongChoice.isNotEmpty() && binding.llQuizExplainCard.visibility != View.VISIBLE) {
+                            binding.btnQuizExplainAsk.visibility = View.VISIBLE
+                        }
                     }
                     binding.tvAdvStatus.text = reasonText
                 }
@@ -752,6 +894,7 @@ class AdventureActivity : AppCompatActivity() {
     override fun onDestroy() {
         mainHandler.removeCallbacks(chargeTicker)
         sound.release()
+        api.shutdown()
         io.shutdownNow()
         super.onDestroy()
     }

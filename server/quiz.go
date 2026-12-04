@@ -28,6 +28,7 @@ type QuizQuestion struct {
 	AnswerIdx  int      `json:"answer_idx"`
 	Explain    string   `json:"explain,omitempty"`
 	IsOnline   bool     `json:"is_online,omitempty"`
+	IsCustom   bool     `json:"is_custom,omitempty"`
 }
 
 // NormalizeAge 将儿童年龄规范在 3~14 岁之间（默认 7 岁）。

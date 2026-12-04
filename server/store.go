@@ -428,6 +428,21 @@ func (s *Store) initSchema() error {
 		);
 		CREATE INDEX IF NOT EXISTS idx_cgm_member ON chat_group_members(member_type, member_id);
 
+		CREATE TABLE IF NOT EXISTS custom_quiz_questions (
+			id TEXT PRIMARY KEY,
+			family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+			age_group TEXT NOT NULL DEFAULT '',
+			difficulty TEXT NOT NULL DEFAULT 'normal',
+			category TEXT NOT NULL DEFAULT '家长定制',
+			topic TEXT NOT NULL DEFAULT '',
+			question TEXT NOT NULL,
+			options_json TEXT NOT NULL,
+			answer_idx INTEGER NOT NULL DEFAULT 0,
+			explain TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_custom_quiz_family ON custom_quiz_questions(family_id, created_at DESC);
+
 		CREATE TABLE IF NOT EXISTS system_settings (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL DEFAULT '',
@@ -461,6 +476,7 @@ func (s *Store) initSchema() error {
 		{"children", "last_seen_at", "last_seen_at INTEGER NOT NULL DEFAULT 0"},
 		{"polaroids", "avatar_data", "avatar_data TEXT NOT NULL DEFAULT ''"},
 		{"polaroids", "pet_name", "pet_name TEXT NOT NULL DEFAULT ''"},
+		{"polaroids", "ai_caption", "ai_caption TEXT NOT NULL DEFAULT ''"},
 		{"child_pets", "is_custom_name", "is_custom_name INTEGER NOT NULL DEFAULT 0"},
 		{"child_pets", "pet_health", "pet_health TEXT NOT NULL DEFAULT 'normal'"},
 		{"child_pets", "heal_progress", "heal_progress INTEGER NOT NULL DEFAULT 0"},
@@ -994,16 +1010,17 @@ type TaskDTO struct {
 }
 
 type CheckinLogDTO struct {
-	ID             string `json:"id,omitempty"`
-	TaskID         string `json:"task_id,omitempty"`
-	TaskLabel      string `json:"task_label"`
-	Pts            int    `json:"pts"`
-	ActualCount    *int   `json:"actual_count"`
-	ActualDuration *int   `json:"actual_duration"`
-	HasPhoto       bool   `json:"has_photo"`
-	PhotoURL       string `json:"photo_url,omitempty"`
-	CheckinDate    string `json:"checkin_date,omitempty"`
-	CreatedAt      int64  `json:"created_at"`
+	ID             string               `json:"id,omitempty"`
+	TaskID         string               `json:"task_id,omitempty"`
+	TaskLabel      string               `json:"task_label"`
+	Pts            int                  `json:"pts"`
+	ActualCount    *int                 `json:"actual_count"`
+	ActualDuration *int                 `json:"actual_duration"`
+	HasPhoto       bool                 `json:"has_photo"`
+	PhotoURL       string               `json:"photo_url,omitempty"`
+	AIReview       *AIPhotoReviewResult `json:"ai_review,omitempty"`
+	CheckinDate    string               `json:"checkin_date,omitempty"`
+	CreatedAt      int64                `json:"created_at"`
 }
 
 type PolaroidDTO struct {
@@ -1015,6 +1032,7 @@ type PolaroidDTO struct {
 	PetLv     int    `json:"pet_lv"`
 	PhotoDate string `json:"photo_date"`
 	Note      string `json:"note"`
+	AICaption string `json:"ai_caption,omitempty"`
 }
 
 type ChildPetDTO struct {
@@ -1502,7 +1520,7 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 	logs := make([]CheckinLogDTO, 0)
 	todayDone := make([]string, 0)
 	_ = tx.Query(`
-		SELECT id, task_id, task_label, pts, actual_count, actual_duration, LENGTH(photo_data) > 0, checkin_date, created_at
+		SELECT id, task_id, task_label, pts, actual_count, actual_duration, LENGTH(photo_data) > 0, checkin_date, created_at, COALESCE(ai_review, '')
 		FROM checkin_logs WHERE child_id = ? ORDER BY created_at ASC
 	`, func(r SQLiteRow) error {
 		id := r.String(0)
@@ -1511,6 +1529,13 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 		photoURL := ""
 		if hasPhoto {
 			photoURL = "/api/checkin-photo/" + id
+		}
+		var aiRev *AIPhotoReviewResult
+		if rawRev := strings.TrimSpace(r.String(9)); rawRev != "" {
+			var parsedRev AIPhotoReviewResult
+			if json.Unmarshal([]byte(rawRev), &parsedRev) == nil && strings.TrimSpace(parsedRev.Comment) != "" {
+				aiRev = &parsedRev
+			}
 		}
 		cDate := r.String(7)
 		if cDate == todayStr && tid != "" {
@@ -1525,6 +1550,7 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 			ActualDuration: r.NullableInt(5),
 			HasPhoto:       hasPhoto,
 			PhotoURL:       photoURL,
+			AIReview:       aiRev,
 			CheckinDate:    cDate,
 			CreatedAt:      r.Int64(8),
 		})
@@ -1545,7 +1571,7 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 
 	polaroids := make([]PolaroidDTO, 0)
 	_ = tx.Query(`
-		SELECT id, avatar_idx, LENGTH(avatar_data) > 0, created_at, pet_ref, pet_name, pet_lv, photo_date, note
+		SELECT id, avatar_idx, LENGTH(avatar_data) > 0, created_at, pet_ref, pet_name, pet_lv, photo_date, note, COALESCE(ai_caption, '')
 		FROM polaroids WHERE child_id = ? ORDER BY photo_date DESC, created_at DESC
 	`, func(r SQLiteRow) error {
 		pid := r.String(0)
@@ -1558,6 +1584,7 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 			PetLv:     r.Int(6),
 			PhotoDate: r.String(7),
 			Note:      r.String(8),
+			AICaption: r.String(9),
 		})
 		return nil
 	}, childID)
@@ -5147,4 +5174,197 @@ func (s *Store) GetFamilyMemberNamesForAI(familyID, parentID, childID string) (p
 		return nil
 	})
 	return parentName, childName, childAge
+}
+
+type CustomQuizDTO struct {
+	ID         string   `json:"id"`
+	AgeGroup   string   `json:"age_group"`
+	Difficulty string   `json:"difficulty"`
+	Category   string   `json:"category"`
+	Topic      string   `json:"topic"`
+	Question   string   `json:"question"`
+	Options    []string `json:"options"`
+	AnswerIdx  int      `json:"answer_idx"`
+	Explain    string   `json:"explain,omitempty"`
+	CreatedAt  int64    `json:"created_at"`
+}
+
+func (s *Store) SaveCustomQuizQuestions(familyID, topic string, age int, diff string, qs []QuizQuestion) ([]CustomQuizDTO, error) {
+	if strings.TrimSpace(familyID) == "" {
+		return nil, errors.New("缺少家庭标识")
+	}
+	if len(qs) == 0 {
+		return nil, errors.New("请先生成或传入要推送的题目")
+	}
+	ageGroup, _ := AgeGroupForAge(NormalizeAge(age))
+	normDiff := NormalizeDifficulty(diff)
+	cleanTopic := truncateRunes(strings.TrimSpace(topic), 40)
+	now := nowMs()
+	saved := make([]CustomQuizDTO, 0, len(qs))
+
+	err := s.db.WithTx(func(tx *Tx) error {
+		existing := make(map[string]bool)
+		_ = tx.Query("SELECT question FROM custom_quiz_questions WHERE family_id = ?", func(r SQLiteRow) error {
+			existing[strings.TrimSpace(r.String(0))] = true
+			return nil
+		}, familyID)
+
+		for i, q := range qs {
+			qt := strings.TrimSpace(q.Question)
+			if qt == "" || len(q.Options) < 2 || existing[qt] {
+				continue
+			}
+			opts := make([]string, 0, len(q.Options))
+			for _, o := range q.Options {
+				trimmed := strings.TrimSpace(o)
+				if trimmed != "" {
+					opts = append(opts, trimmed)
+				}
+			}
+			if len(opts) < 2 {
+				continue
+			}
+			ansIdx := q.AnswerIdx
+			if ansIdx < 0 || ansIdx >= len(opts) {
+				ansIdx = 0
+			}
+			optsJSON, err := json.Marshal(opts)
+			if err != nil {
+				continue
+			}
+			cat := nonEmpty(strings.TrimSpace(q.Category), "家长定制")
+			id := GenID("cq_")
+			ts := now + int64(i)
+			if _, err := tx.Exec(
+				`INSERT INTO custom_quiz_questions (id, family_id, age_group, difficulty, category, topic, question, options_json, answer_idx, explain, created_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				id, familyID, ageGroup, normDiff, cat, cleanTopic, qt, string(optsJSON), ansIdx, strings.TrimSpace(q.Explain), ts,
+			); err != nil {
+				return err
+			}
+			existing[qt] = true
+			saved = append(saved, CustomQuizDTO{
+				ID:         id,
+				AgeGroup:   ageGroup,
+				Difficulty: normDiff,
+				Category:   cat,
+				Topic:      cleanTopic,
+				Question:   qt,
+				Options:    opts,
+				AnswerIdx:  ansIdx,
+				Explain:    strings.TrimSpace(q.Explain),
+				CreatedAt:  ts,
+			})
+		}
+
+		// 每个家庭最多保留最新 40 道定制闯关题
+		_, _ = tx.Exec(
+			`DELETE FROM custom_quiz_questions WHERE family_id = ? AND id NOT IN (
+				SELECT id FROM custom_quiz_questions WHERE family_id = ? ORDER BY created_at DESC LIMIT 40
+			)`,
+			familyID, familyID,
+		)
+		return nil
+	})
+	return saved, err
+}
+
+func (s *Store) ListCustomQuizQuestions(familyID string) ([]CustomQuizDTO, error) {
+	out := make([]CustomQuizDTO, 0)
+	err := s.db.WithLock(func(tx *Tx) error {
+		return tx.Query(
+			`SELECT id, age_group, difficulty, category, topic, question, options_json, answer_idx, explain, created_at
+			 FROM custom_quiz_questions WHERE family_id = ? ORDER BY created_at DESC`,
+			func(r SQLiteRow) error {
+				var opts []string
+				_ = json.Unmarshal([]byte(r.String(6)), &opts)
+				out = append(out, CustomQuizDTO{
+					ID:         r.String(0),
+					AgeGroup:   r.String(1),
+					Difficulty: r.String(2),
+					Category:   r.String(3),
+					Topic:      r.String(4),
+					Question:   r.String(5),
+					Options:    opts,
+					AnswerIdx:  r.Int(7),
+					Explain:    r.String(8),
+					CreatedAt:  r.Int64(9),
+				})
+				return nil
+			},
+			familyID,
+		)
+	})
+	return out, err
+}
+
+func (s *Store) DeleteCustomQuizQuestion(familyID, id string) error {
+	cleanID := strings.TrimSpace(id)
+	return s.db.WithTx(func(tx *Tx) error {
+		if cleanID == "" || cleanID == "all" {
+			_, err := tx.Exec("DELETE FROM custom_quiz_questions WHERE family_id = ?", familyID)
+			return err
+		}
+		_, err := tx.Exec("DELETE FROM custom_quiz_questions WHERE id = ? AND family_id = ?", cleanID, familyID)
+		return err
+	})
+}
+
+func (s *Store) QueryCustomQuizForChild(familyID, diff string, excludeIDs map[string]bool, limit int) []QuizQuestion {
+	if limit <= 0 || strings.TrimSpace(familyID) == "" {
+		return nil
+	}
+	normDiff := NormalizeDifficulty(diff)
+	all, err := s.ListCustomQuizQuestions(familyID)
+	if err != nil || len(all) == 0 {
+		return nil
+	}
+	var exact, rest []QuizQuestion
+	for _, item := range all {
+		if excludeIDs != nil && excludeIDs[item.ID] {
+			continue
+		}
+		if len(item.Options) < 2 {
+			continue
+		}
+		q := QuizQuestion{
+			ID:         item.ID,
+			Category:   nonEmpty(item.Category, "家长定制"),
+			AgeGroup:   item.AgeGroup,
+			Difficulty: nonEmpty(item.Difficulty, normDiff),
+			Question:   item.Question,
+			Options:    item.Options,
+			AnswerIdx:  item.AnswerIdx,
+			Explain:    item.Explain,
+			IsOnline:   true,
+			IsCustom:   true,
+		}
+		if q.Difficulty == normDiff {
+			exact = append(exact, q)
+		} else {
+			rest = append(rest, q)
+		}
+	}
+	out := make([]QuizQuestion, 0, limit)
+	for _, q := range append(exact, rest...) {
+		out = append(out, q)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func (s *Store) UpdatePolaroidAICaption(familyID, childID, polaroidID, caption string) error {
+	clean := truncateRunes(strings.TrimSpace(caption), 100)
+	if clean == "" || strings.TrimSpace(polaroidID) == "" {
+		return nil
+	}
+	return s.db.WithTx(func(tx *Tx) error {
+		_, err := tx.Exec(
+			"UPDATE polaroids SET ai_caption = ? WHERE id = ? AND family_id = ? AND child_id = ?",
+			clean, polaroidID, familyID, childID,
+		)
+		return err
+	})
 }
