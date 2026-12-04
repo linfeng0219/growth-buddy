@@ -66,10 +66,10 @@ class AdventureActivity : AppCompatActivity() {
     private val seenQuestionIds = LinkedHashSet<String>()
     private val seenQuestionTexts = LinkedHashSet<String>()
     private var qIndex = 0
-    private var monsterHp = 10
-    private val maxHp = 10
-    private var petHp = 3
-    private val maxPetHp = 3
+    private var monsterHp = 5
+    private val maxHp = 5
+    private var petHp = 5
+    private val maxPetHp = 5
     private var busy = false
     private var childAge: Int = 7
     private var currentDiff: String = "normal"
@@ -392,6 +392,7 @@ class AdventureActivity : AppCompatActivity() {
     private fun updateHpUi() {
         val hearts = "💖".repeat(petHp) + "🤍".repeat((maxPetHp - petHp).coerceAtLeast(0))
         binding.tvPetHp.text = "$hearts ${petDisplayName}元气 $petHp/$maxPetHp"
+        binding.pbPetHp.max = maxPetHp
         binding.pbPetHp.progress = petHp
         binding.tvAdvHp.text = "史莱姆 $monsterHp/$maxHp"
         binding.tvSlimeHpBarLabel.text = "🫧 拖延史莱姆 $monsterHp/$maxHp"
@@ -841,7 +842,7 @@ class AdventureActivity : AppCompatActivity() {
             setPadding(0, (6 * dp).toInt(), 0, (4 * dp).toInt())
         })
         card.addView(TextView(this).apply {
-            text = "深呼吸放松 1 秒钟，给${petDisplayName}充满 3 颗元气心，咱们立刻继续打跑史莱姆！"
+            text = "深呼吸放松 1 秒钟，给${petDisplayName}充满 ${maxPetHp} 颗元气心，咱们立刻继续打跑史莱姆！"
             textSize = 14f
             setTextColor(Color.parseColor("#2F6B4F"))
             gravity = Gravity.CENTER
@@ -892,7 +893,7 @@ class AdventureActivity : AppCompatActivity() {
         if (aiEnabled && questions.count { it.isAiBoss && !seenQuestionTexts.contains(it.question) } < 2) {
             fetchAiBossQuestions()
         }
-        binding.tvAdvStatus.text = "新的 10 滴血史莱姆拖延怪跳出来啦！答题充能击败它！"
+        binding.tvAdvStatus.text = "新的史莱姆拖延怪跳出来啦！双方各 $maxHp 滴血，答题充能击败它！"
     }
 
     override fun onDestroy() {
