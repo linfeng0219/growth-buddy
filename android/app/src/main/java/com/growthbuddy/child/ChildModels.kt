@@ -14,6 +14,7 @@ data class EquippedBadge(
     val challengeId: String,
     val badgeName: String,
     val badgeEmoji: String,
+    val badgeTier: String = "gold",
     val targetDays: Int,
     val taskLabel: String,
     val completedDate: String = ""
@@ -44,9 +45,21 @@ data class ChildInfo(
     val pendingFriendRequests: Int = 0,
     val adventureXpToday: Int = 0,
     val adventureXpLimit: Int = 10,
+    val adventureWinsByDiff: Map<String, Int> = emptyMap(),
     val equippedBadge: EquippedBadge? = null,
     val badgeCount: Int = 0
-)
+) {
+    fun qualifyingWinsToday(minDiff: String): Int {
+        val e = adventureWinsByDiff["easy"] ?: 0
+        val n = adventureWinsByDiff["normal"] ?: 0
+        val h = adventureWinsByDiff["hard"] ?: 0
+        return when (GrowthMeta.normalizeMinDifficulty(minDiff)) {
+            "hard" -> h
+            "normal" -> n + h
+            else -> e + n + h
+        }
+    }
+}
 
 data class ChildPet(
     val id: String,
@@ -72,11 +85,24 @@ data class TaskItem(
     val taskType: String,
     val durationSec: Int,
     val targetCount: Int,
+    val minDifficulty: String = "any",
     val timerMode: String = "none",
     val requirePhoto: Boolean = false,
     val maxPhotos: Int = 1
 ) {
     fun effectiveMaxCheckins(): Int = if (requirePhoto && maxPhotos > 1) maxPhotos else 1
+
+    fun effectiveAdventureWinsTarget(): Int = if (taskType == "adventure") targetCount.coerceIn(1, 10) else 1
+
+    fun matchesRopeSession(actualCount: Int, actualDuration: Int): Boolean =
+        taskType == "rope_jump" && actualCount >= targetCount && actualDuration >= durationSec
+
+    fun adventureDiffLabel(): String = when (GrowthMeta.normalizeMinDifficulty(minDifficulty)) {
+        "easy" -> "简单及以上"
+        "normal" -> "普通及以上"
+        "hard" -> "困难难度"
+        else -> "不限难度"
+    }
 }
 
 data class SpeciesItem(
@@ -132,11 +158,25 @@ data class ChildState(
     val catalog: List<SpeciesItem>,
     val owned: Map<String, String>,
     val pets: List<ChildPet> = emptyList(),
-    val polaroids: List<PolaroidItem>
+    val polaroids: List<PolaroidItem>,
+    val activeChallenges: List<ChildChallengeItem> = emptyList(),
+    val availableChallengeCount: Int = 0
 )
 
 object GrowthMeta {
     val DEFAULT_DISCOVER_MODULES = listOf("focus", "adventure", "dex", "rope_jump", "timetable", "challenges")
+
+    fun normalizeMinDifficulty(raw: String?): String = when (raw?.trim()?.lowercase()) {
+        "easy", "normal", "hard" -> raw.trim().lowercase()
+        else -> "any"
+    }
+
+    fun adventureDiffRank(raw: String?): Int = when (normalizeMinDifficulty(raw)) {
+        "easy" -> 1
+        "normal" -> 2
+        "hard" -> 3
+        else -> 0
+    }
     val LEVELS = listOf(
         LevelSpec(0, "一颗蛋", "抱抱我，完成一件小事我就会慢慢破壳哦。"),
         LevelSpec(10, "破壳啦", "哇，外面的世界好暖和！快带我去看看吧。"),
@@ -230,6 +270,7 @@ object GrowthMeta {
                     taskType = t.optString("task_type", "normal"),
                     durationSec = t.optInt("duration_sec", 60),
                     targetCount = t.optInt("target_count", 60),
+                    minDifficulty = normalizeMinDifficulty(t.optString("min_difficulty", "any")),
                     timerMode = t.optString("timer_mode", "none"),
                     requirePhoto = t.optBoolean("require_photo", false),
                     maxPhotos = t.optInt("max_photos", 1).coerceIn(1, 20)
@@ -429,6 +470,16 @@ object GrowthMeta {
                 pendingFriendRequests = childObj.optInt("pending_friend_requests", 0),
                 adventureXpToday = childObj.optInt("adventure_xp_today", 0),
                 adventureXpLimit = childObj.optInt("adventure_xp_limit", 10),
+                adventureWinsByDiff = run {
+                    val m = mutableMapOf<String, Int>()
+                    val wObj = childObj.optJSONObject("adventure_wins_by_diff")
+                    if (wObj != null) {
+                        for (k in listOf("easy", "normal", "hard")) {
+                            m[k] = wObj.optInt(k, 0).coerceAtLeast(0)
+                        }
+                    }
+                    m
+                },
                 equippedBadge = childObj.optJSONObject("equipped_badge")?.let { eb ->
                     val ebId = eb.optString("id", "").trim()
                     val bName = eb.optString("badge_name", "").trim()
@@ -438,6 +489,7 @@ object GrowthMeta {
                             challengeId = eb.optString("challenge_id", ""),
                             badgeName = bName,
                             badgeEmoji = eb.optString("badge_emoji", "🏅").ifBlank { "🏅" },
+                            badgeTier = ChallengeMeta.normalizeBadgeTier(eb.optString("badge_tier", "gold")),
                             targetDays = eb.optInt("target_days", 1),
                             taskLabel = eb.optString("task_label", ""),
                             completedDate = eb.optString("completed_date", "")
@@ -455,7 +507,9 @@ object GrowthMeta {
             catalog = catalog,
             owned = owned,
             pets = pets,
-            polaroids = polaroids
+            polaroids = polaroids,
+            activeChallenges = ChallengeMeta.parseChallengeArray(obj.optJSONArray("active_challenges")),
+            availableChallengeCount = obj.optInt("available_challenge_count", 0).coerceAtLeast(0)
         )
     }
 }

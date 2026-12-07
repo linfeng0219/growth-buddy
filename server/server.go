@@ -1051,7 +1051,8 @@ func (a *AppServer) handleChildAPI(w http.ResponseWriter, r *http.Request) {
 	if m == http.MethodPost && p == "/api/child/adventure-win" {
 		body, _ := readJSONMap(r, 0)
 		todayStr := sanitizeDate(mapStr(body, "date"))
-		res, err := a.store.RecordAdventureWin(auth.FamilyID, targetChildID, todayStr)
+		diff := mapStr(body, "difficulty")
+		res, err := a.store.RecordAdventureWin(auth.FamilyID, targetChildID, todayStr, diff)
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
@@ -2446,22 +2447,23 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		cids, hasCids := mapStrSlice(body, "childIds")
 		id, err := a.store.CreateTask(fid, TaskInput{
-			Emoji:        mapOptStr(body, "emoji"),
-			IconURL:      mapOptStr(body, "icon_url"),
-			Label:        mapOptStr(body, "label"),
-			Pts:          mapOptInt(body, "pts"),
-			Scope:        mapOptStr(body, "scope"),
-			TaskType:     mapOptStr(body, "task_type"),
-			DurationSec:  mapOptInt(body, "duration_sec"),
-			TargetCount:  mapOptInt(body, "target_count"),
-			TimerMode:    mapOptStr(body, "timer_mode"),
-			RequirePhoto: mapOptBool(body, "require_photo"),
-			MaxPhotos:    mapOptInt(body, "max_photos"),
-			RepeatMode:   mapOptStr(body, "repeat_mode"),
-			RepeatDays:   mapOptStr(body, "repeat_days"),
-			DueDate:      mapOptStr(body, "due_date"),
-			ChildIDs:     cids,
-			HasChildIDs:  hasCids,
+			Emoji:         mapOptStr(body, "emoji"),
+			IconURL:       mapOptStr(body, "icon_url"),
+			Label:         mapOptStr(body, "label"),
+			Pts:           mapOptInt(body, "pts"),
+			Scope:         mapOptStr(body, "scope"),
+			TaskType:      mapOptStr(body, "task_type"),
+			DurationSec:   mapOptInt(body, "duration_sec"),
+			TargetCount:   mapOptInt(body, "target_count"),
+			MinDifficulty: mapOptStr(body, "min_difficulty"),
+			TimerMode:     mapOptStr(body, "timer_mode"),
+			RequirePhoto:  mapOptBool(body, "require_photo"),
+			MaxPhotos:     mapOptInt(body, "max_photos"),
+			RepeatMode:    mapOptStr(body, "repeat_mode"),
+			RepeatDays:    mapOptStr(body, "repeat_days"),
+			DueDate:       mapOptStr(body, "due_date"),
+			ChildIDs:      cids,
+			HasChildIDs:   hasCids,
 		})
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
@@ -2482,23 +2484,24 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 				}
 				cids, hasCids := mapStrSlice(body, "childIds")
 				err = a.store.UpdateTask(fid, tid, TaskInput{
-					Emoji:        mapOptStr(body, "emoji"),
-					IconURL:      mapOptStr(body, "icon_url"),
-					Label:        mapOptStr(body, "label"),
-					Pts:          mapOptInt(body, "pts"),
-					Scope:        mapOptStr(body, "scope"),
-					TaskType:     mapOptStr(body, "task_type"),
-					DurationSec:  mapOptInt(body, "duration_sec"),
-					TargetCount:  mapOptInt(body, "target_count"),
-					TimerMode:    mapOptStr(body, "timer_mode"),
-					RequirePhoto: mapOptBool(body, "require_photo"),
-					MaxPhotos:    mapOptInt(body, "max_photos"),
-					RepeatMode:   mapOptStr(body, "repeat_mode"),
-					RepeatDays:   mapOptStr(body, "repeat_days"),
-					DueDate:      mapOptStr(body, "due_date"),
-					Enabled:      mapOptBool(body, "enabled"),
-					ChildIDs:     cids,
-					HasChildIDs:  hasCids,
+					Emoji:         mapOptStr(body, "emoji"),
+					IconURL:       mapOptStr(body, "icon_url"),
+					Label:         mapOptStr(body, "label"),
+					Pts:           mapOptInt(body, "pts"),
+					Scope:         mapOptStr(body, "scope"),
+					TaskType:      mapOptStr(body, "task_type"),
+					DurationSec:   mapOptInt(body, "duration_sec"),
+					TargetCount:   mapOptInt(body, "target_count"),
+					MinDifficulty: mapOptStr(body, "min_difficulty"),
+					TimerMode:     mapOptStr(body, "timer_mode"),
+					RequirePhoto:  mapOptBool(body, "require_photo"),
+					MaxPhotos:     mapOptInt(body, "max_photos"),
+					RepeatMode:    mapOptStr(body, "repeat_mode"),
+					RepeatDays:    mapOptStr(body, "repeat_days"),
+					DueDate:       mapOptStr(body, "due_date"),
+					Enabled:       mapOptBool(body, "enabled"),
+					ChildIDs:      cids,
+					HasChildIDs:   hasCids,
 				})
 				if err != nil {
 					writeJSON(w, 400, map[string]string{"error": err.Error()})
@@ -2616,6 +2619,7 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 			TargetDays:     mapInt(body, "target_days", 7),
 			BadgeName:      mapStr(body, "badge_name"),
 			BadgeEmoji:     mapStr(body, "badge_emoji"),
+			BadgeTier:      mapStr(body, "badge_tier"),
 			BonusXP:        mapInt(body, "bonus_xp", 0),
 			BonusCoupons:   mapInt(body, "bonus_coupons", 0),
 			Scope:          mapStr(body, "scope"),
@@ -2637,17 +2641,19 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		taskLabel := strings.TrimSpace(mapStr(body, "task_label"))
 		taskType := strings.TrimSpace(mapStr(body, "task_type"))
+		badgeTier := strings.TrimSpace(mapStr(body, "badge_tier"))
+		minDiff := strings.TrimSpace(mapStr(body, "min_difficulty"))
 		targetDays := mapInt(body, "target_days", 7)
 		if a.gemini != nil && a.store.IsGeminiReady() {
 			if cfg, cfgErr := a.store.GetAISettings(); cfgErr == nil && cfg.Enabled && strings.TrimSpace(cfg.APIKey) != "" {
 				ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
-				sugs, aiUsed := a.gemini.SuggestChallengeBadges(ctx, cfg, taskLabel, targetDays, taskType)
+				sugs, aiUsed := a.gemini.SuggestChallengeBadges(ctx, cfg, taskLabel, targetDays, taskType, badgeTier, minDiff)
 				cancel()
 				writeJSON(w, 200, map[string]any{"suggestions": sugs, "ai_generated": aiUsed})
 				return
 			}
 		}
-		sugs := SuggestBadgesFallback(taskLabel, targetDays, taskType)
+		sugs := SuggestBadgesFallback(taskLabel, targetDays, taskType, badgeTier, minDiff)
 		writeJSON(w, 200, map[string]any{"suggestions": sugs, "ai_generated": false})
 		return
 	}

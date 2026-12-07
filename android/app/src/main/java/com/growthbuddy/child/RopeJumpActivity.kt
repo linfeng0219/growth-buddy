@@ -80,6 +80,7 @@ class RopeJumpActivity : AppCompatActivity() {
     private var phase: Phase = Phase.FRAMING
     private var framedFramesStreak: Int = 0
     private var countDownTimer: CountDownTimer? = null
+    private var activeStartElapsedMs: Long = 0L
     private var lastSpokenMilestone: Int = 0
     private var usingFrontCamera: Boolean = true
     private var cameraProviderRef: ProcessCameraProvider? = null
@@ -509,6 +510,7 @@ class RopeJumpActivity : AppCompatActivity() {
 
     private fun startActiveChallenge() {
         phase = Phase.RUNNING
+        activeStartElapsedMs = SystemClock.elapsedRealtime()
         detector.resetCount()
         lastSpokenMilestone = 0
         binding.tvCount.text = "0"
@@ -540,6 +542,13 @@ class RopeJumpActivity : AppCompatActivity() {
         phase = Phase.FINISHED
         countDownTimer?.cancel()
         val finalCount = detector.count
+        val actualDuration = if (activeStartElapsedMs > 0L) {
+            ((SystemClock.elapsedRealtime() - activeStartElapsedMs + 500L) / 1000L)
+                .toInt()
+                .coerceIn(1, durationSec)
+        } else {
+            durationSec
+        }
         val completed = finalCount >= targetCount
 
         if (completed) {
@@ -561,6 +570,7 @@ class RopeJumpActivity : AppCompatActivity() {
             showSettlementScreen(
                 rawBmp = rawBmp,
                 finalCount = finalCount,
+                actualDuration = actualDuration,
                 checkinTimeStr = checkinTimeStr,
                 isNewRecord = isNewRecord,
                 displayBest = displayBest,
@@ -572,7 +582,7 @@ class RopeJumpActivity : AppCompatActivity() {
             val payload = JSONObject().apply {
                 put("taskId", taskId)
                 put("actualCount", finalCount)
-                put("actualDuration", durationSec)
+                put("actualDuration", actualDuration)
                 put("completed", false)
                 put("cancelled", false)
             }
@@ -584,6 +594,7 @@ class RopeJumpActivity : AppCompatActivity() {
     private fun showSettlementScreen(
         rawBmp: Bitmap?,
         finalCount: Int,
+        actualDuration: Int,
         checkinTimeStr: String,
         isNewRecord: Boolean,
         displayBest: Int,
@@ -609,7 +620,7 @@ class RopeJumpActivity : AppCompatActivity() {
         binding.tvSettleTask.text = "🪢 $taskLabel$who"
         binding.tvSettleTime.text = "打卡时间：$checkinTimeStr"
         binding.tvSettleCount.text = "${finalCount} 个"
-        binding.tvSettleSub.text = "用时 ${durationSec} 秒 · 目标 ${targetCount} 个"
+        binding.tvSettleSub.text = "用时 ${actualDuration} 秒 · 目标 ${targetCount} 个"
         binding.tvSettleRecordTag.visibility = if (isNewRecord) View.VISIBLE else View.GONE
         binding.tvSettleBest.text = if (isNewRecord) {
             if (prevBestCount > 0) "🎆 打破历史纪录！新最高纪录：${displayBest} 个（原 ${prevBestCount} 个）"
@@ -630,7 +641,7 @@ class RopeJumpActivity : AppCompatActivity() {
         settlementPayload = JSONObject().apply {
             put("taskId", taskId)
             put("actualCount", finalCount)
-            put("actualDuration", durationSec)
+            put("actualDuration", actualDuration)
             put("completed", true)
             put("isNewRecord", isNewRecord)
             put("bestCount", displayBest)

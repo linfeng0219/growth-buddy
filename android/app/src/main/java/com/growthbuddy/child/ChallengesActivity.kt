@@ -175,6 +175,7 @@ class ChallengesActivity : AppCompatActivity() {
             ).apply { bottomMargin = dp(10) }
         }
 
+        val tier = ChallengeMeta.tierStyle(ch.badgeTier)
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -195,9 +196,9 @@ class ChallengesActivity : AppCompatActivity() {
             setTextColor(0xFF233128.toInt())
         })
         titleCol.addView(TextView(this).apply {
-            text = "关联任务：「${ch.taskLabel}」 · 目标徽章「${ch.badgeName}」"
+            text = "${tier.emoji} ${tier.label}「${ch.badgeName}」 · 任务「${ch.taskLabel}」"
             textSize = 12f
-            setTextColor(0xFF7D7263.toInt())
+            setTextColor(tier.accentHex)
             setPadding(0, dp(2), 0, 0)
         })
         topRow.addView(titleCol)
@@ -250,13 +251,14 @@ class ChallengesActivity : AppCompatActivity() {
     }
 
     private fun buildAvailableChallengeCard(ch: ChildChallengeItem): LinearLayout {
+        val tier = ChallengeMeta.tierStyle(ch.badgeTier)
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(12), dp(14), dp(12))
             background = GradientDrawable().apply {
                 cornerRadius = dp(15).toFloat()
-                setColor(0xFFFFFCF6.toInt())
-                setStroke(dp(1), 0xFFE8D8BE.toInt())
+                setColor(tier.cardBgHex)
+                setStroke(dp(1), tier.borderHex)
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -278,7 +280,7 @@ class ChallengesActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         col.addView(TextView(this).apply {
-            text = ch.title
+            text = "${ch.title}  ·  ${tier.emoji} ${tier.label}"
             textSize = 15.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(0xFF233128.toInt())
@@ -286,9 +288,9 @@ class ChallengesActivity : AppCompatActivity() {
         val reward = ChallengeMeta.rewardSummary(ch.bonusXp, ch.bonusCoupons)
         val rewardPart = if (reward.isNotEmpty()) " + $reward" else ""
         col.addView(TextView(this).apply {
-            text = "连续 ${ch.targetDays} 天完成「${ch.taskLabel}」可得徽章「${ch.badgeName}」$rewardPart"
+            text = "连续 ${ch.targetDays} 天完成「${ch.taskLabel}」可得${tier.label}「${ch.badgeName}」$rewardPart"
             textSize = 12f
-            setTextColor(0xFF6B6052.toInt())
+            setTextColor(tier.accentHex)
             setPadding(0, dp(3), 0, 0)
         })
         if (ch.todayChecked) {
@@ -328,13 +330,14 @@ class ChallengesActivity : AppCompatActivity() {
             return
         }
         boardData.badges.forEach { badge ->
+            val tier = ChallengeMeta.tierStyle(badge.badgeTier)
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(14), dp(14), dp(14), dp(12))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(16).toFloat()
-                    setColor(if (badge.equipped) 0xFFFFF7EA.toInt() else Color.WHITE)
-                    setStroke(dp(if (badge.equipped) 2 else 1), if (badge.equipped) 0xFFE8913A.toInt() else 0xFFE5DCCB.toInt())
+                    setColor(if (badge.equipped) tier.cardBgHex else Color.WHITE)
+                    setStroke(dp(if (badge.equipped) 2 else 1), if (badge.equipped) tier.borderHex else 0xFFE5DCCB.toInt())
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -352,8 +355,8 @@ class ChallengesActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(0xFFFFF3DA.toInt())
-                    setStroke(dp(1), 0xFFF2C97D.toInt())
+                    setColor(tier.pillBgHex)
+                    setStroke(dp(1), tier.borderHex)
                 }
                 layoutParams = LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(12) }
             }
@@ -364,10 +367,10 @@ class ChallengesActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             col.addView(TextView(this).apply {
-                text = badge.badgeName
+                text = "${badge.badgeName}  ${tier.emoji} ${tier.label}"
                 textSize = 16.5f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(0xFF9C5214.toInt())
+                setTextColor(tier.accentHex)
             })
             col.addView(TextView(this).apply {
                 text = "完成挑战：连续 ${badge.targetDays} 天「${badge.taskLabel}」"

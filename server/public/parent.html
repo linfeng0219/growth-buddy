@@ -354,6 +354,7 @@
             <select id="tType">
               <option value="normal">普通习惯打卡</option>
               <option value="rope_jump">🪢 定时跳绳挑战（安卓摄像头计数）</option>
+              <option value="adventure">⚔️ 冒险闯关挑战（打败拖延怪）</option>
             </select>
           </div>
         </div>
@@ -388,6 +389,25 @@
             <button type="button" class="qchip" data-qrope="t" data-qdur="30" data-qcnt="40">30秒 / 40个</button>
             <button type="button" class="qchip" data-qrope="t" data-qdur="60" data-qcnt="80">60秒 / 80个</button>
             <button type="button" class="qchip" data-qrope="t" data-qdur="60" data-qcnt="120">60秒 / 120个</button>
+          </div>
+        </div>
+        <div class="scope-box" id="tAdventureBox" style="display:none">
+          <div style="font-size:12.5px;color:var(--ink-soft);font-weight:600;margin-bottom:6px">冒险闯关达标条件（儿童端获胜即自动累计）：</div>
+          <div class="row2">
+            <div class="field" style="margin-bottom:0"><label>最低闯关难度</label>
+              <select id="tMinDiff">
+                <option value="any">不限难度（任意难度胜利均可）</option>
+                <option value="easy">🌱 简单及以上难度</option>
+                <option value="normal">⚔️ 普通及以上难度</option>
+                <option value="hard">🔥 仅困难精英难度</option>
+              </select>
+            </div>
+            <div class="field" style="margin-bottom:0"><label>今日达标胜场（1~10场）</label><input type="number" id="tAdvWins" value="1" min="1" max="10"></div>
+          </div>
+          <div class="quick-chips" style="margin-top:8px">
+            <button type="button" class="qchip" data-qtarget="tAdvWins" data-qval="1">打赢 1 场</button>
+            <button type="button" class="qchip" data-qtarget="tAdvWins" data-qval="2">打赢 2 场</button>
+            <button type="button" class="qchip" data-qtarget="tAdvWins" data-qval="3">打赢 3 场</button>
           </div>
         </div>
         <div id="tTimerPhotoRow">
@@ -557,18 +577,26 @@
         </div>
         <div class="row3">
           <div class="field">
-            <label>徽章图标</label>
-            <input type="text" id="chBadgeEmoji" value="🏅" maxlength="8" style="text-align:center;font-size:18px">
+            <label>徽章等级（金/银/铜）</label>
+            <select id="chBadgeTier">
+              <option value="gold">🥇 金牌徽章</option>
+              <option value="silver">🥈 银牌徽章</option>
+              <option value="bronze">🥉 铜牌徽章</option>
+            </select>
           </div>
-          <div class="field" style="grid-column:span 2">
+          <div class="field">
+            <label>徽章图标</label>
+            <input type="text" id="chBadgeEmoji" value="🥇" maxlength="8" style="text-align:center;font-size:18px">
+          </div>
+          <div class="field">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px">
               <label style="margin:0">专属徽章名称</label>
-              <button type="button" class="sm amber" id="btnSuggestChallengeBadge">✨ AI 推荐徽章名</button>
+              <button type="button" class="sm amber" id="btnSuggestChallengeBadge">✨ AI 推荐</button>
             </div>
-            <input type="text" id="chBadgeName" maxlength="24" placeholder="例如：故事小书虫 / 七日飞跃小健将">
-            <div id="chBadgeSugs" class="quick-chips" style="margin-top:6px"></div>
+            <input type="text" id="chBadgeName" maxlength="24" placeholder="例如：故事小书虫 / 金牌屠龙勇士">
           </div>
         </div>
+        <div id="chBadgeSugs" class="quick-chips" style="margin:-4px 0 8px"></div>
         <div class="row2">
           <div class="field">
             <label>达成额外成长值（选填，0 表示纯徽章荣誉）</label>
@@ -892,7 +920,7 @@
         </div>
       </div>
       <div class="field"><label>任务类型</label>
-        <select id="etType"><option value="normal">普通习惯打卡</option><option value="rope_jump">🪢 定时跳绳挑战</option></select>
+        <select id="etType"><option value="normal">普通习惯打卡</option><option value="rope_jump">🪢 定时跳绳挑战</option><option value="adventure">⚔️ 冒险闯关挑战</option></select>
       </div>
     </div>
     <div class="row2">
@@ -922,6 +950,19 @@
         <button type="button" class="qchip" data-qrope="et" data-qdur="30" data-qcnt="40">30秒/40个</button>
         <button type="button" class="qchip" data-qrope="et" data-qdur="60" data-qcnt="80">60秒/80个</button>
         <button type="button" class="qchip" data-qrope="et" data-qdur="60" data-qcnt="120">60秒/120个</button>
+      </div>
+    </div>
+    <div class="scope-box" id="etAdventureBox" style="display:none">
+      <div class="row2">
+        <div class="field" style="margin-bottom:0"><label>最低闯关难度</label>
+          <select id="etMinDiff">
+            <option value="any">不限难度</option>
+            <option value="easy">🌱 简单及以上</option>
+            <option value="normal">⚔️ 普通及以上</option>
+            <option value="hard">🔥 仅困难</option>
+          </select>
+        </div>
+        <div class="field" style="margin-bottom:0"><label>今日达标胜场</label><input type="number" id="etAdvWins" value="1" min="1" max="10"></div>
       </div>
     </div>
     <div id="etTimerPhotoRow">
@@ -995,7 +1036,7 @@
     <div class="field" style="margin-top:4px">
       <label>🧭 儿童端「发现」页显示模块（可随时为该孩子开关功能）</label>
       <div id="kaDiscoverBox" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px">
-        <label style="display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #e0d7c7;border-radius:8px;background:#faf7f0;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" data-ka-mod="focus" checked> ⏱️ 自由专注</label>
+        <label style="display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #e0d7c7;border-radius:8px;background:#faf7f0;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" data-ka-mod="focus" checked> 🍅 番茄时钟</label>
         <label style="display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #e0d7c7;border-radius:8px;background:#faf7f0;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" data-ka-mod="adventure" checked> ⚔️ 冒险闯关</label>
         <label style="display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #e0d7c7;border-radius:8px;background:#faf7f0;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" data-ka-mod="dex" checked> 📖 图鉴与合影</label>
         <label style="display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #e0d7c7;border-radius:8px;background:#faf7f0;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" data-ka-mod="rope_jump" checked> 🪢 跳绳挑战</label>
@@ -1673,17 +1714,28 @@
   $id("etScope").addEventListener("change",function(){
     $id("etAssignBox").style.display=this.value==="selected"?"block":"none";
   });
+  function syncTaskTypeUi(prefix, taskType){
+    var isRope=taskType==="rope_jump";
+    var isAdv=taskType==="adventure";
+    $id(prefix+"RopeBox").style.display=isRope?"block":"none";
+    $id(prefix+"AdventureBox").style.display=isAdv?"block":"none";
+    $id(prefix+"TimerPhotoRow").style.display=(isRope||isAdv)?"none":"block";
+  }
   $id("tType").addEventListener("change",function(){
-    var isRope=this.value==="rope_jump";
-    $id("tRopeBox").style.display=isRope?"block":"none";
-    $id("tTimerPhotoRow").style.display=isRope?"none":"block";
-    if(isRope&&$id("tEmoji").value==="✨") $id("tEmoji").value="🪢";
-    if(isRope&&!$id("tLabel").value.trim()) $id("tLabel").value="定时跳绳挑战";
+    syncTaskTypeUi("t",this.value);
+    if(this.value==="rope_jump"){
+      if($id("tEmoji").value==="✨"||$id("tEmoji").value==="⚔️") $id("tEmoji").value="🪢";
+      if(!$id("tLabel").value.trim()||$id("tLabel").value.trim()==="冒险闯关打败拖延怪") $id("tLabel").value="定时跳绳挑战";
+    }else if(this.value==="adventure"){
+      if($id("tEmoji").value==="✨"||$id("tEmoji").value==="🪢") $id("tEmoji").value="⚔️";
+      if(!$id("tLabel").value.trim()||$id("tLabel").value.trim()==="定时跳绳挑战") $id("tLabel").value="冒险闯关打败拖延怪";
+    }
+    setTaskIconPreview("t",$id("tEmoji").value||"✨",$id("tIconUrl").value.trim());
   });
   var manualTimerTouched=false;
   var manualPhotoTouched=false;
   function applySmartTaskDefaults(rawLabel){
-    if($id("tType").value==="rope_jump") return;
+    if($id("tType").value!=="normal") return;
     var text=(rawLabel||"").trim();
     if(!text) return;
     var isWriting=/写|作业|练字|抄|书写|听写|日记|作文|口算|试卷|描红|默写|做题|练习册|生字/.test(text);
@@ -1728,9 +1780,7 @@
     $id("etMaxPhotosBox").style.display=this.checked?"block":"none";
   });
   $id("etType").addEventListener("change",function(){
-    var isRope=this.value==="rope_jump";
-    $id("etRopeBox").style.display=isRope?"block":"none";
-    $id("etTimerPhotoRow").style.display=isRope?"none":"block";
+    syncTaskTypeUi("et",this.value);
   });
   var mainTabOrder=["overview","tasks","logs","family","chat"];
   var activeMainTab="overview";
@@ -2118,10 +2168,29 @@
     $id("etFocusMinBox").style.display=this.value==="countdown"?"block":"none";
   });
 
+  function adventureDiffLabel(d){
+    if(d==="easy")return "简单及以上";
+    if(d==="normal")return "普通及以上";
+    if(d==="hard")return "仅困难";
+    return "不限难度";
+  }
+  function badgeTierMeta(tier){
+    var t=(tier||"gold").toLowerCase();
+    if(t==="bronze")return {key:"bronze",emoji:"🥉",label:"铜牌",bg:"#faece2",fg:"#9a4d1e"};
+    if(t==="silver")return {key:"silver",emoji:"🥈",label:"银牌",bg:"#eef2f6",fg:"#47596b"};
+    return {key:"gold",emoji:"🥇",label:"金牌",bg:"#fef3d6",fg:"#9c6508"};
+  }
+  function badgeTierHtml(tier){
+    var m=badgeTierMeta(tier);
+    return '<span class="tag-sel" style="background:'+m.bg+';color:'+m.fg+'">'+m.emoji+' '+m.label+'</span>';
+  }
   function ropeBadgeHtml(t){
     var h="";
     if(t.task_type==="rope_jump"){
       h+='<span class="tag-sel" style="background:#e9f1fb;color:#275d9c">🪢 '+t.duration_sec+'秒/'+t.target_count+'个</span>';
+    }else if(t.task_type==="adventure"){
+      var wins=Math.max(1,parseInt(t.target_count,10)||1);
+      h+='<span class="tag-sel" style="background:#f3ebfb;color:#623d9b">⚔️ 冒险('+adventureDiffLabel(t.min_difficulty)+') · 胜'+wins+'场</span>';
     }else{
       if(t.timer_mode==="countdown"){
         var mins=Math.max(1,Math.round((t.duration_sec||900)/60));
@@ -2273,9 +2342,10 @@
         return '<span style="display:inline-block;font-size:11.5px;padding:2px 8px;border-radius:999px;margin:2px 4px 2px 0;'+sty+'">'+txt+'</span>';
       }).join("");
       var offBadge=ch.enabled?"":'<span class="tag-off">已暂停</span>';
+      var tBadge=badgeTierHtml(ch.badge_tier);
       row.innerHTML='<div class="task-meta" style="flex:1;min-width:220px">'
         +'<span style="font-size:20px">'+GBArt.esc(ch.badge_emoji||"🏅")+'</span>'
-        +'<div><strong>'+GBArt.esc(ch.title)+'</strong> · 徽章「'+GBArt.esc(ch.badge_name)+'」'+rewardHtml+offBadge
+        +'<div><strong>'+GBArt.esc(ch.title)+'</strong> · 徽章「'+GBArt.esc(ch.badge_name)+'」'+tBadge+rewardHtml+offBadge
         +'<div style="font-size:12px;color:var(--muted);margin-top:2px">关联任务：'+GBArt.esc(ch.task_label)+' · 目标连续 '+ch.target_days+' 天</div>'
         +(kidsHtml?'<div style="margin-top:4px">'+kidsHtml+'</div>':"")
         +'</div></div>'
@@ -2300,22 +2370,57 @@
       box.appendChild(row);
     });
   }
+  var manualTierTouched=false;
+  function suggestDefaultBadgeTier(){
+    if(manualTierTouched)return;
+    var tid=$id("chTaskId").value;
+    var task=(data&&data.tasks||[]).find(function(t){return t.id===tid;});
+    var days=parseInt($id("chTargetDays").value,10)||7;
+    var tier="bronze";
+    if(task&&task.task_type==="adventure"){
+      if(task.min_difficulty==="hard"||days>=7) tier="gold";
+      else if(task.min_difficulty==="normal"||days>=3) tier="silver";
+    }else{
+      if(days>=14) tier="gold";
+      else if(days>=7) tier="silver";
+    }
+    $id("chBadgeTier").value=tier;
+    if($id("chBadgeEmoji").value==="🏅"||$id("chBadgeEmoji").value==="🥇"||$id("chBadgeEmoji").value==="🥈"||$id("chBadgeEmoji").value==="🥉"){
+      $id("chBadgeEmoji").value=badgeTierMeta(tier).emoji;
+    }
+  }
+  $id("chBadgeTier").addEventListener("change",function(){
+    manualTierTouched=true;
+    var cur=$id("chBadgeEmoji").value;
+    if(cur==="🏅"||cur==="🥇"||cur==="🥈"||cur==="🥉"){
+      $id("chBadgeEmoji").value=badgeTierMeta(this.value).emoji;
+    }
+  });
+  $id("chTaskId").addEventListener("change",suggestDefaultBadgeTier);
+  $id("chTargetDays").addEventListener("input",suggestDefaultBadgeTier);
   $id("chScope").addEventListener("change",function(){
     $id("chAssignBox").style.display=this.value==="selected"?"block":"none";
   });
   document.querySelectorAll(".ch-day-chip").forEach(function(b){
-    b.addEventListener("click",function(){$id("chTargetDays").value=b.getAttribute("data-days");});
+    b.addEventListener("click",function(){$id("chTargetDays").value=b.getAttribute("data-days");suggestDefaultBadgeTier();});
   });
   $id("btnSuggestChallengeBadge").addEventListener("click",async function(){
     var tid=$id("chTaskId").value;
     var task=(data&&data.tasks||[]).find(function(t){return t.id===tid;});
     if(!task){note("chMsg","请先选择一个关联任务",true);return;}
     var days=parseInt($id("chTargetDays").value,10)||7;
+    var tier=$id("chBadgeTier").value||"gold";
     var btn=this;btn.disabled=true;btn.textContent="✨ 推荐中...";
     try{
       var r=await api("/api/parent/challenges/suggest-badge",{
         method:"POST",
-        body:JSON.stringify({task_label:task.label,task_type:task.task_type||"normal",target_days:days})
+        body:JSON.stringify({
+          task_label:task.label,
+          task_type:task.task_type||"normal",
+          target_days:days,
+          badge_tier:tier,
+          min_difficulty:task.min_difficulty||"any"
+        })
       });
       var box=$id("chBadgeSugs");box.innerHTML="";
       var list=r.suggestions||[];
@@ -2334,13 +2439,14 @@
       });
       note("chMsg",(r.ai_generated?"✨ AI 已结合任务生成推荐徽章名":"💡 已生成推荐徽章名")+"，点选下方标签即可填入（也可手动修改）");
     }catch(e){note("chMsg",e.message,true);}
-    finally{btn.disabled=false;btn.textContent="✨ AI 推荐徽章名";}
+    finally{btn.disabled=false;btn.textContent="✨ AI 推荐";}
   });
   $id("btnCreateChallenge").addEventListener("click",async function(){
     try{
       var tid=$id("chTaskId").value;
       var scope=$id("chScope").value;
       var targetIds=scope==="selected"?getCheckedChildIds("chChildChecks"):[];
+      var tier=$id("chBadgeTier").value||"gold";
       await api("/api/parent/challenges",{
         method:"POST",
         body:JSON.stringify({
@@ -2348,7 +2454,8 @@
           title:$id("chTitle").value.trim(),
           target_days:parseInt($id("chTargetDays").value,10)||7,
           badge_name:$id("chBadgeName").value.trim(),
-          badge_emoji:$id("chBadgeEmoji").value.trim()||"🏅",
+          badge_emoji:$id("chBadgeEmoji").value.trim()||badgeTierMeta(tier).emoji,
+          badge_tier:tier,
           bonus_xp:parseInt($id("chBonusXp").value,10)||0,
           bonus_coupons:parseInt($id("chBonusCoupons").value,10)||0,
           scope:scope,
@@ -2358,7 +2465,8 @@
       $id("chTitle").value="";
       $id("chBadgeName").value="";
       $id("chBadgeSugs").innerHTML="";
-      note("chMsg","🎉 打卡挑战已发布！孩子可在「发现 → 打卡挑战」中领取啦~");
+      manualTierTouched=false;
+      note("chMsg","🎉 打卡挑战已发布！孩子可在「发现 → 打卡挑战」与今日任务中看到并领取啦~");
       await loadOverview();
     }catch(e){note("chMsg",e.message,true);}
   });
@@ -2367,9 +2475,13 @@
     try{
       var scope=$id("tScope").value;
       var taskType=$id("tType").value;
-      var timerMode=(taskType==="rope_jump")?"none":$id("tTimerMode").value;
-      var durSec=(taskType==="rope_jump")?$id("tDuration").value:(timerMode==="countdown"?Math.max(1,parseInt($id("tFocusMin").value,10)||15)*60:60);
-      var reqPhoto=(taskType!=="rope_jump")&&$id("tRequirePhoto").checked;
+      var isRope=(taskType==="rope_jump");
+      var isAdv=(taskType==="adventure");
+      var timerMode=(isRope||isAdv)?"none":$id("tTimerMode").value;
+      var durSec=isRope?$id("tDuration").value:(isAdv?60:(timerMode==="countdown"?Math.max(1,parseInt($id("tFocusMin").value,10)||15)*60:60));
+      var targetCnt=isRope?$id("tTarget").value:(isAdv?Math.max(1,Math.min(10,parseInt($id("tAdvWins").value,10)||1)):$id("tTarget").value);
+      var minDiff=isAdv?($id("tMinDiff").value||"any"):"any";
+      var reqPhoto=(!isRope&&!isAdv)&&$id("tRequirePhoto").checked;
       var maxPhotos=reqPhoto?Math.max(1,Math.min(20,parseInt($id("tMaxPhotos").value,10)||1)):1;
       var repeatMode=$id("tRepeatMode").value;
       var repeatDays=repeatMode==="weekly"?getCheckedRepeatDays("tRepeatDays"):"";
@@ -2379,14 +2491,15 @@
       await api("/api/parent/tasks",{
         method:"POST",
         body:JSON.stringify({
-          emoji:$id("tEmoji").value.trim()||(taskType==="rope_jump"?"🪢":"✨"),
+          emoji:$id("tEmoji").value.trim()||(isRope?"🪢":(isAdv?"⚔️":"✨")),
           icon_url:$id("tIconUrl").value.trim(),
           label:$id("tLabel").value.trim(),
           pts:$id("tPts").value,
           scope:scope,
           task_type:taskType,
           duration_sec:durSec,
-          target_count:$id("tTarget").value,
+          target_count:targetCnt,
+          min_difficulty:minDiff,
           timer_mode:timerMode,
           require_photo:reqPhoto,
           max_photos:maxPhotos,
@@ -2403,6 +2516,8 @@
       $id("tRequirePhoto").checked=false;
       $id("tMaxPhotos").value="1";
       $id("tMaxPhotosBox").style.display="none";
+      $id("tMinDiff").value="any";
+      $id("tAdvWins").value="1";
       manualTimerTouched=false;
       manualPhotoTouched=false;
       setTaskIconPreview("t",$id("tEmoji").value||"✨","");
@@ -2418,19 +2533,22 @@
     setTaskIconPreview("et",t.emoji||"✨",t.icon_url||"");
     $id("etLabel").value=t.label;
     $id("etPts").value=t.pts;
-    $id("etType").value=t.task_type||"normal";
+    var tt=t.task_type||"normal";
+    $id("etType").value=tt;
     $id("etDuration").value=t.duration_sec||60;
     $id("etTarget").value=t.target_count||60;
-    var isRope=(t.task_type==="rope_jump");
-    $id("etRopeBox").style.display=isRope?"block":"none";
-    $id("etTimerPhotoRow").style.display=isRope?"none":"block";
+    $id("etMinDiff").value=t.min_difficulty||"any";
+    $id("etAdvWins").value=Math.max(1,Math.min(10,parseInt(t.target_count,10)||1));
+    syncTaskTypeUi("et",tt);
+    var isRope=(tt==="rope_jump");
+    var isAdv=(tt==="adventure");
     var tm=t.timer_mode||"none";
     $id("etTimerMode").value=tm;
     $id("etFocusMin").value=Math.max(1,Math.round((t.duration_sec||900)/60));
     $id("etFocusMinBox").style.display=(tm==="countdown")?"block":"none";
     $id("etRequirePhoto").checked=!!t.require_photo;
     $id("etMaxPhotos").value=String((t.max_photos&&t.max_photos>1)?t.max_photos:1);
-    $id("etMaxPhotosBox").style.display=(!isRope&&!!t.require_photo)?"block":"none";
+    $id("etMaxPhotosBox").style.display=(!isRope&&!isAdv&&!!t.require_photo)?"block":"none";
     var rm=(t.repeat_mode==="once")?"once":"weekly";
     $id("etRepeatMode").value=rm;
     $id("etDueDate").value=t.due_date||today();
@@ -2448,9 +2566,13 @@
     try{
       var scope=$id("etScope").value;
       var taskType=$id("etType").value;
-      var timerMode=(taskType==="rope_jump")?"none":$id("etTimerMode").value;
-      var durSec=(taskType==="rope_jump")?$id("etDuration").value:(timerMode==="countdown"?Math.max(1,parseInt($id("etFocusMin").value,10)||15)*60:60);
-      var reqPhoto=(taskType!=="rope_jump")&&$id("etRequirePhoto").checked;
+      var isRope=(taskType==="rope_jump");
+      var isAdv=(taskType==="adventure");
+      var timerMode=(isRope||isAdv)?"none":$id("etTimerMode").value;
+      var durSec=isRope?$id("etDuration").value:(isAdv?60:(timerMode==="countdown"?Math.max(1,parseInt($id("etFocusMin").value,10)||15)*60:60));
+      var targetCnt=isRope?$id("etTarget").value:(isAdv?Math.max(1,Math.min(10,parseInt($id("etAdvWins").value,10)||1)):$id("etTarget").value);
+      var minDiff=isAdv?($id("etMinDiff").value||"any"):"any";
+      var reqPhoto=(!isRope&&!isAdv)&&$id("etRequirePhoto").checked;
       var maxPhotos=reqPhoto?Math.max(1,Math.min(20,parseInt($id("etMaxPhotos").value,10)||1)):1;
       var repeatMode=$id("etRepeatMode").value;
       var repeatDays=repeatMode==="weekly"?getCheckedRepeatDays("etRepeatDays"):"";
@@ -2467,7 +2589,8 @@
           scope:scope,
           task_type:taskType,
           duration_sec:durSec,
-          target_count:$id("etTarget").value,
+          target_count:targetCnt,
+          min_difficulty:minDiff,
           timer_mode:timerMode,
           require_photo:reqPhoto,
           max_photos:maxPhotos,

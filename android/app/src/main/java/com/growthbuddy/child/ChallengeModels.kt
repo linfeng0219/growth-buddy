@@ -12,6 +12,7 @@ data class ChildChallengeItem(
     val targetDays: Int,
     val badgeName: String,
     val badgeEmoji: String,
+    val badgeTier: String = "gold",
     val bonusXp: Int = 0,
     val bonusCoupons: Int = 0,
     val status: String, // available | active | completed
@@ -31,9 +32,20 @@ data class UnlockedChallengeItem(
     val targetDays: Int,
     val badgeName: String,
     val badgeEmoji: String,
+    val badgeTier: String = "gold",
     val bonusXp: Int = 0,
     val bonusCoupons: Int = 0,
     val completedDate: String = ""
+)
+
+data class BadgeTierStyle(
+    val key: String,
+    val emoji: String,
+    val label: String,
+    val cardBgHex: Int,
+    val pillBgHex: Int,
+    val borderHex: Int,
+    val accentHex: Int
 )
 
 data class ChallengesBoardData(
@@ -44,6 +56,46 @@ data class ChallengesBoardData(
 )
 
 object ChallengeMeta {
+
+    fun normalizeBadgeTier(raw: String?): String {
+        return when (raw?.trim()?.lowercase()) {
+            "bronze" -> "bronze"
+            "silver" -> "silver"
+            else -> "gold"
+        }
+    }
+
+    fun tierStyle(raw: String?): BadgeTierStyle {
+        return when (normalizeBadgeTier(raw)) {
+            "bronze" -> BadgeTierStyle(
+                key = "bronze",
+                emoji = "🥉",
+                label = "铜牌徽章",
+                cardBgHex = 0xFFFFF7F1.toInt(),
+                pillBgHex = 0xFFFAECE2.toInt(),
+                borderHex = 0xFFD99A6C.toInt(),
+                accentHex = 0xFF9A4D1E.toInt()
+            )
+            "silver" -> BadgeTierStyle(
+                key = "silver",
+                emoji = "🥈",
+                label = "银牌徽章",
+                cardBgHex = 0xFFF8FAFC.toInt(),
+                pillBgHex = 0xFFE6ECF3.toInt(),
+                borderHex = 0xFF9FB0C4.toInt(),
+                accentHex = 0xFF3E5166.toInt()
+            )
+            else -> BadgeTierStyle(
+                key = "gold",
+                emoji = "🥇",
+                label = "金牌徽章",
+                cardBgHex = 0xFFFFF8E8.toInt(),
+                pillBgHex = 0xFFFEF0C7.toInt(),
+                borderHex = 0xFFE8A838.toInt(),
+                accentHex = 0xFF9C5E08.toInt()
+            )
+        }
+    }
 
     fun parseChallengeArray(arr: JSONArray?): List<ChildChallengeItem> {
         if (arr == null) return emptyList()
@@ -62,6 +114,7 @@ object ChallengeMeta {
                     targetDays = o.optInt("target_days", 1).coerceAtLeast(1),
                     badgeName = o.optString("badge_name", "荣誉徽章"),
                     badgeEmoji = o.optString("badge_emoji", "🏅").ifBlank { "🏅" },
+                    badgeTier = normalizeBadgeTier(o.optString("badge_tier", "gold")),
                     bonusXp = o.optInt("bonus_xp", 0).coerceAtLeast(0),
                     bonusCoupons = o.optInt("bonus_coupons", 0).coerceAtLeast(0),
                     status = o.optString("status", "available"),
@@ -105,6 +158,7 @@ object ChallengeMeta {
                     targetDays = o.optInt("target_days", 1).coerceAtLeast(1),
                     badgeName = bName,
                     badgeEmoji = o.optString("badge_emoji", "🏅").ifBlank { "🏅" },
+                    badgeTier = normalizeBadgeTier(o.optString("badge_tier", "gold")),
                     bonusXp = o.optInt("bonus_xp", 0).coerceAtLeast(0),
                     bonusCoupons = o.optInt("bonus_coupons", 0).coerceAtLeast(0),
                     completedDate = o.optString("completed_date", "")

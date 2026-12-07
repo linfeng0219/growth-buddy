@@ -1471,3 +1471,157 @@ func TestCheckinChallengesStreakBadgesAndAIRecommend(t *testing.T) {
 		t.Fatalf("expected badge re-equipped, got %d %+v", st, reequipRes)
 	}
 }
+
+func TestAdventureTaskBadgeTiersAndInlineChallengeState(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+
+	st, reg := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName": "冒险徽章家", "displayName": "妈妈", "username": "adv_mom", "password": "pass1234",
+		"childName": "跳跳", "childUsername": "adv_kid", "childPassword": "pass1234",
+	})
+	if st != 201 {
+		t.Fatalf("register failed: %d %+v", st, reg)
+	}
+	momTok := reg["token"].(string)
+
+	st, kLogin := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{"username": "adv_kid", "password": "pass1234"})
+	if st != 200 {
+		t.Fatalf("kid login failed: %d", st)
+	}
+	kidTok := kLogin["token"].(string)
+
+	// 1. 家长创建「仅周一重复」的冒险闯关任务（普通及以上难度、需胜 2 场）
+	st, advTask := doJSON(t, ts, "POST", "/api/parent/tasks", momTok, map[string]any{
+		"emoji":          "⚔️",
+		"label":          "勇闯拖延怪城堡",
+		"pts":            5,
+		"scope":          "all",
+		"task_type":      "adventure",
+		"min_difficulty": "normal",
+		"target_count":   2,
+		"repeat_mode":    "weekly",
+		"repeat_days":    "1", // 仅周一
+	})
+	if st != 201 {
+		t.Fatalf("create adventure task failed: %d %+v", st, advTask)
+	}
+	advTaskID := advTask["id"].(string)
+
+	// 2. AI/兜底推荐银牌徽章名 & 发布银牌挑战（目标 2 天，先测第 1 天内联展示与胜场验证）
+	st, sugRes := doJSON(t, ts, "POST", "/api/parent/challenges/suggest-badge", momTok, map[string]any{
+		"task_label":     "勇闯拖延怪城堡",
+		"task_type":      "adventure",
+		"target_days":    1,
+		"badge_tier":     "silver",
+		"min_difficulty": "normal",
+	})
+	if st != 200 || len(sugRes["suggestions"].([]any)) < 3 {
+		t.Fatalf("suggest adventure badge failed: %d %+v", st, sugRes)
+	}
+
+	st, chRes := doJSON(t, ts, "POST", "/api/parent/challenges", momTok, map[string]any{
+		"task_id":     advTaskID,
+		"target_days": 1,
+		"badge_name":  "银甲勇者",
+		"badge_emoji": "🥈",
+		"badge_tier":  "silver",
+		"bonus_xp":    5,
+		"scope":       "all",
+	})
+	if st != 201 {
+		t.Fatalf("create silver challenge failed: %d %+v", st, chRes)
+	}
+	chID := chRes["id"].(string)
+
+	// 2026-12-02 是周三（weekday=3）：未领取挑战前，非排期日 tasks 不含该任务，且 available_challenge_count == 1
+	wed := "2026-12-02"
+	st, stBefore := doJSON(t, ts, "GET", "/api/child/state?date="+wed, kidTok, nil)
+	if st != 200 {
+		t.Fatalf("child state before claim failed: %d", st)
+	}
+	if int(stBefore["available_challenge_count"].(float64)) != 1 {
+		t.Fatalf("expected available_challenge_count=1, got %+v", stBefore["available_challenge_count"])
+	}
+	for _, item := range stBefore["tasks"].([]any) {
+		if item.(map[string]any)["id"] == advTaskID {
+			t.Fatalf("off-schedule adventure task should not appear before claiming challenge")
+		}
+	}
+
+	// 3. 孩子领取挑战 -> 非排期周三仍会在今日任务显示该挑战关联任务，且 active_challenges 含 badge_tier=silver
+	st, _ = doJSON(t, ts, "POST", "/api/child/challenges/claim", kidTok, map[string]any{
+		"challengeId": chID, "date": wed,
+	})
+	if st != 200 {
+		t.Fatalf("claim adventure challenge failed: %d", st)
+	}
+	st, stAfterClaim := doJSON(t, ts, "GET", "/api/child/state?date="+wed, kidTok, nil)
+	if st != 200 {
+		t.Fatalf("child state after claim failed: %d", st)
+	}
+	if int(stAfterClaim["available_challenge_count"].(float64)) != 0 {
+		t.Fatalf("expected available_challenge_count=0 after claim, got %+v", stAfterClaim["available_challenge_count"])
+	}
+	activeChs := stAfterClaim["active_challenges"].([]any)
+	if len(activeChs) != 1 || activeChs[0].(map[string]any)["badge_tier"] != "silver" {
+		t.Fatalf("expected 1 active silver challenge, got %+v", activeChs)
+	}
+	foundAdvTask := false
+	for _, item := range stAfterClaim["tasks"].([]any) {
+		tm := item.(map[string]any)
+		if tm["id"] == advTaskID {
+			foundAdvTask = true
+			if tm["min_difficulty"] != "normal" || int(tm["target_count"].(float64)) != 2 {
+				t.Fatalf("unexpected adventure task fields: %+v", tm)
+			}
+		}
+	}
+	if !foundAdvTask {
+		t.Fatalf("expected claimed challenge task to be included in today's tasks even off-schedule")
+	}
+
+	// 4. 胜场不足时不允许打卡；先刷满 10 点每日冒险 XP 上限（用 easy 不满足 normal 门槛），再赢 normal+hard 仍计入胜场！
+	st, _ = doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{"taskId": advTaskID, "date": wed})
+	if st != 400 {
+		t.Fatalf("expected 400 when qualifying adventure wins < target_count, got %d", st)
+	}
+	for i := 0; i < 10; i++ {
+		st, _ = doJSON(t, ts, "POST", "/api/child/adventure-win", kidTok, map[string]any{"date": wed, "difficulty": "easy"})
+		if st != 200 {
+			t.Fatalf("easy win #%d failed: %d", i, st)
+		}
+	}
+	// 10 个 easy 胜场不满足 min_difficulty=normal
+	st, _ = doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{"taskId": advTaskID, "date": wed})
+	if st != 400 {
+		t.Fatalf("expected 400 when only easy wins exist for normal requirement, got %d", st)
+	}
+
+	// 已达每日 10 XP 上限后继续赢 1 场 normal + 1 场 hard，earned_xp 应为 0 但 today_wins_by_diff 累计！
+	st, wNorm := doJSON(t, ts, "POST", "/api/child/adventure-win", kidTok, map[string]any{"date": wed, "difficulty": "normal"})
+	if st != 200 || int(wNorm["earned_xp"].(float64)) != 0 || wNorm["reached_limit"] != true {
+		t.Fatalf("expected normal win past cap to earn 0 xp, got %d %+v", st, wNorm)
+	}
+	st, wHard := doJSON(t, ts, "POST", "/api/child/adventure-win", kidTok, map[string]any{"date": wed, "difficulty": "hard"})
+	if st != 200 {
+		t.Fatalf("hard win past cap failed: %d", st)
+	}
+	byDiff := wHard["today_wins_by_diff"].(map[string]any)
+	if int(byDiff["easy"].(float64)) != 10 || int(byDiff["normal"].(float64)) != 1 || int(byDiff["hard"].(float64)) != 1 {
+		t.Fatalf("unexpected today_wins_by_diff: %+v", byDiff)
+	}
+
+	// 5. 达标后完成冒险任务打卡 -> 自动解锁并佩戴银牌徽章
+	st, ckRes := doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{"taskId": advTaskID, "date": wed})
+	if st != 200 {
+		t.Fatalf("qualified adventure checkin failed: %d %+v", st, ckRes)
+	}
+	unlocked := ckRes["unlocked_challenges"].([]any)
+	if len(unlocked) != 1 || unlocked[0].(map[string]any)["badge_tier"] != "silver" {
+		t.Fatalf("expected 1 silver unlocked challenge, got %+v", unlocked)
+	}
+	eqBadge := ckRes["state"].(map[string]any)["child"].(map[string]any)["equipped_badge"].(map[string]any)
+	if eqBadge["badge_tier"] != "silver" || eqBadge["badge_name"] != "银甲勇者" {
+		t.Fatalf("expected equipped silver badge, got %+v", eqBadge)
+	}
+}

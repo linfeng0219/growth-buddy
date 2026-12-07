@@ -1,5 +1,6 @@
 package com.growthbuddy.child
 
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
@@ -55,6 +56,11 @@ class AdventureActivity : AppCompatActivity() {
         const val EXTRA_QUIZ_DIFFICULTY = "quiz_difficulty"
         const val EXTRA_ADVENTURE_XP_TODAY = "adventure_xp_today"
         const val EXTRA_ADVENTURE_XP_LIMIT = "adventure_xp_limit"
+        const val EXTRA_TASK_ID = "task_id"
+        const val EXTRA_TASK_LABEL = "task_label"
+        const val EXTRA_MIN_DIFFICULTY = "min_difficulty"
+        const val EXTRA_TARGET_WINS = "target_wins"
+        const val EXTRA_ADVENTURE_RESULT_JSON = "adventure_result_json"
     }
 
     private lateinit var binding: ActivityAdventureBinding
@@ -78,6 +84,13 @@ class AdventureActivity : AppCompatActivity() {
     private var fastCritCountInRound: Int = 0
     private var adventureXpToday: Int = 0
     private var adventureXpLimit: Int = 10
+    private var linkedTaskId: String = ""
+    private var linkedTaskLabel: String = ""
+    private var linkedMinDiff: String = "any"
+    private var linkedTargetWins: Int = 1
+    private var sessionTotalWins: Int = 0
+    private val sessionWinsByDiff = mutableMapOf("easy" to 0, "normal" to 0, "hard" to 0)
+    private var serverWinsByDiff: JSONObject? = null
     private var serverAgeLabel: String = ""
     private var petDisplayName: String = "你的宠物"
     private var aiEnabled: Boolean = false
@@ -110,6 +123,13 @@ class AdventureActivity : AppCompatActivity() {
         petDisplayName = intent.getStringExtra(EXTRA_PET_NAME)?.takeIf { it.isNotBlank() } ?: "你的宠物"
         childAge = intent.getIntExtra(EXTRA_CHILD_AGE, 7).coerceIn(3, 14)
         currentDiff = normalizeDiff(intent.getStringExtra(EXTRA_QUIZ_DIFFICULTY))
+        linkedTaskId = intent.getStringExtra(EXTRA_TASK_ID).orEmpty().trim()
+        linkedTaskLabel = intent.getStringExtra(EXTRA_TASK_LABEL).orEmpty().trim()
+        linkedMinDiff = GrowthMeta.normalizeMinDifficulty(intent.getStringExtra(EXTRA_MIN_DIFFICULTY))
+        linkedTargetWins = intent.getIntExtra(EXTRA_TARGET_WINS, 1).coerceIn(1, 10)
+        if (linkedTaskId.isNotEmpty() && GrowthMeta.adventureDiffRank(currentDiff) < GrowthMeta.adventureDiffRank(linkedMinDiff)) {
+            currentDiff = if (linkedMinDiff in listOf("easy", "normal", "hard")) linkedMinDiff else "normal"
+        }
         adventureXpToday = intent.getIntExtra(EXTRA_ADVENTURE_XP_TODAY, 0).coerceAtLeast(0)
         adventureXpLimit = intent.getIntExtra(EXTRA_ADVENTURE_XP_LIMIT, 10).coerceAtLeast(1)
         serverAgeLabel = "${childAge}岁"
@@ -234,7 +254,12 @@ class AdventureActivity : AppCompatActivity() {
 
     private fun updateDifficultyChips() {
         val baseLabel = serverAgeLabel.ifBlank { "${childAge}岁 · 在线题库" }
-        binding.tvQuizLevelInfo.text = "🌐 $baseLabel · 今日战利品 $adventureXpToday/$adventureXpLimit"
+        val taskGoalHint = if (linkedTaskId.isNotEmpty()) {
+            " · 🎯 任务「$linkedTaskLabel」需胜${linkedTargetWins}场"
+        } else {
+            ""
+        }
+        binding.tvQuizLevelInfo.text = "🌐 $baseLabel · 今日战利品 $adventureXpToday/$adventureXpLimit$taskGoalHint"
         val map = listOf(
             binding.btnDiffEasy to "easy",
             binding.btnDiffNormal to "normal",
@@ -727,6 +752,10 @@ class AdventureActivity : AppCompatActivity() {
         card.addView(detailTv)
         card.addView(rewardTv)
 
+        sessionTotalWins += 1
+        sessionWinsByDiff[currentDiff] = (sessionWinsByDiff[currentDiff] ?: 0) + 1
+        publishSessionResult(currentDiff)
+
         AlertDialog.Builder(this)
             .setView(card)
             .setCancelable(false)
@@ -734,7 +763,7 @@ class AdventureActivity : AppCompatActivity() {
                 sound.playPat()
                 resetRound()
             }
-            .setNegativeButton("🏠 返回主页") { _, _ ->
+            .setNegativeButton(if (linkedTaskId.isNotEmpty()) "✅ 返回主页领奖励" else "🏠 返回主页") { _, _ ->
                 finish()
             }
             .show()
@@ -742,8 +771,23 @@ class AdventureActivity : AppCompatActivity() {
         claimAdventureWinReward(rewardTv)
     }
 
+    private fun publishSessionResult(lastWinDiff: String) {
+        val payload = JSONObject().apply {
+            put("taskId", linkedTaskId)
+            put("sessionTotalWins", sessionTotalWins)
+            put("lastWinDifficulty", lastWinDiff)
+            put("sessionWinsByDiff", JSONObject().apply {
+                for (k in listOf("easy", "normal", "hard")) {
+                    put(k, sessionWinsByDiff[k] ?: 0)
+                }
+            })
+            serverWinsByDiff?.let { put("todayWinsByDiff", it) }
+        }
+        setResult(RESULT_OK, Intent().putExtra(EXTRA_ADVENTURE_RESULT_JSON, payload.toString()))
+    }
+
     /**
-     * 向后端结算本场冒险战斗胜利奖励（赢一场 +1 成长值，每日上限 10 点）。
+     * 向后端结算本场冒险战斗胜利奖励（赢一场 +1 成长值，每日上限 10 点，并记录难度胜场）。
      */
     private fun claimAdventureWinReward(rewardTv: TextView) {
         val baseUrl = ServerPrefs.getServerUrl(this).trimEnd('/')
@@ -752,6 +796,7 @@ class AdventureActivity : AppCompatActivity() {
             rewardTv.text = "⚠️ 离线练习模式，暂未结算成长值"
             return
         }
+        val winDiff = currentDiff
         val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         io.execute {
             try {
@@ -764,7 +809,10 @@ class AdventureActivity : AppCompatActivity() {
                     connectTimeout = 5000
                     readTimeout = 5000
                 }
-                val payload = JSONObject().put("date", todayStr).toString()
+                val payload = JSONObject()
+                    .put("date", todayStr)
+                    .put("difficulty", winDiff)
+                    .toString()
                 conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
                 val code = conn.responseCode
                 val body = if (code in 200..299) {
@@ -781,18 +829,31 @@ class AdventureActivity : AppCompatActivity() {
                     val limit = obj.optInt("daily_limit", adventureXpLimit)
                     val remaining = obj.optInt("remaining", (limit - todayXp).coerceAtLeast(0))
                     val reachedLimit = obj.optBoolean("reached_limit", todayXp >= limit)
+                    val winsObj = obj.optJSONObject("today_wins_by_diff")
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
                         adventureXpToday = todayXp
                         adventureXpLimit = limit
+                        if (winsObj != null) {
+                            serverWinsByDiff = winsObj
+                        }
+                        publishSessionResult(winDiff)
                         updateDifficultyChips()
-                        rewardTv.text = if (earned > 0) {
+                        val qualifiesTask = linkedTaskId.isNotEmpty() &&
+                            GrowthMeta.adventureDiffRank(winDiff) >= GrowthMeta.adventureDiffRank(linkedMinDiff)
+                        val taskSuffix = when {
+                            linkedTaskId.isEmpty() -> ""
+                            qualifiesTask -> "\n🎯 已记入任务「$linkedTaskLabel」胜场，返回主页即可自动打卡！"
+                            else -> "\n⚠️ 当前难度低于任务要求，切换更高难度再赢一场即可计入任务哦~"
+                        }
+                        val baseReward = if (earned > 0) {
                             "🌟 成长值 +$earned！今日战斗已获 $todayXp/$limit 点（还可领 $remaining 点）"
                         } else if (reachedLimit) {
-                            "🏅 今日战斗奖励已达上限（$todayXp/$limit 成长值），继续闯关巩固知识吧！"
+                            "🏅 今日战斗奖励已达上限（$todayXp/$limit 成长值），继续闯关胜场仍会计入任务！"
                         } else {
                             "🎉 挑战成功！今日战斗已获 $todayXp/$limit 成长值"
                         }
+                        rewardTv.text = baseReward + taskSuffix
                     }
                 } else {
                     runOnUiThread {

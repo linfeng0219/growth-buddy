@@ -98,6 +98,105 @@ class ChallengeModelsTest {
         val unlocked = ChallengeMeta.parseUnlockedList(arr)
         assertEquals(1, unlocked.size)
         assertEquals("指尖魔法师", unlocked[0].badgeName)
+        assertEquals("gold", unlocked[0].badgeTier)
         assertTrue(GrowthMeta.DEFAULT_DISCOVER_MODULES.contains("challenges"))
+    }
+
+    @Test
+    fun badgeTierStylesAndChildStateAdventureRopeMatching() {
+        val gold = ChallengeMeta.tierStyle("gold")
+        val silver = ChallengeMeta.tierStyle("silver")
+        val bronze = ChallengeMeta.tierStyle("bronze")
+        assertEquals("金牌徽章", gold.label)
+        assertEquals("银牌徽章", silver.label)
+        assertEquals("铜牌徽章", bronze.label)
+        assertEquals("gold", ChallengeMeta.normalizeBadgeTier("unknown"))
+
+        val stateJson = JSONObject(
+            """
+            {
+              "today": "2026-12-07",
+              "family": {"id": "fam_1", "name": "家", "family_code": "123456"},
+              "child": {
+                "id": "c_1",
+                "name": "乐乐",
+                "xp": 30,
+                "adventure_wins_by_diff": {"easy": 2, "normal": 1, "hard": 1},
+                "equipped_badge": {
+                  "id": "cc_10",
+                  "challenge_id": "ch_10",
+                  "badge_name": "铜牌冲锋号",
+                  "badge_emoji": "🥉",
+                  "badge_tier": "bronze",
+                  "target_days": 3,
+                  "task_label": "跳绳"
+                }
+              },
+              "tasks": [
+                {
+                  "id": "t_adv",
+                  "emoji": "⚔️",
+                  "label": "勇闯怪兽岛",
+                  "pts": 5,
+                  "scope": "all",
+                  "task_type": "adventure",
+                  "min_difficulty": "normal",
+                  "target_count": 2
+                },
+                {
+                  "id": "t_rope",
+                  "emoji": "🪢",
+                  "label": "晨间跳绳",
+                  "pts": 4,
+                  "scope": "all",
+                  "task_type": "rope_jump",
+                  "duration_sec": 30,
+                  "target_count": 40
+                }
+              ],
+              "available_challenge_count": 2,
+              "active_challenges": [
+                {
+                  "id": "cc_active",
+                  "challenge_id": "ch_11",
+                  "task_id": "t_rope",
+                  "task_label": "晨间跳绳",
+                  "title": "跳绳三日挑战",
+                  "target_days": 3,
+                  "badge_name": "跳绳银飞侠",
+                  "badge_emoji": "🥈",
+                  "badge_tier": "silver",
+                  "status": "active",
+                  "current_streak": 1,
+                  "today_checked": false
+                }
+              ],
+              "logs": [],
+              "catalog": [],
+              "owned": {},
+              "pets": [],
+              "polaroids": []
+            }
+            """.trimIndent()
+        )
+        val parsed = GrowthMeta.parseChildState(stateJson)
+        assertEquals(2, parsed.availableChallengeCount)
+        assertEquals(1, parsed.activeChallenges.size)
+        assertEquals("silver", parsed.activeChallenges[0].badgeTier)
+        assertEquals("bronze", parsed.child.equippedBadge?.badgeTier)
+        assertEquals(4, parsed.child.qualifyingWinsToday("any"))
+        assertEquals(4, parsed.child.qualifyingWinsToday("easy"))
+        assertEquals(2, parsed.child.qualifyingWinsToday("normal"))
+        assertEquals(1, parsed.child.qualifyingWinsToday("hard"))
+
+        val advTask = parsed.tasks.first { it.id == "t_adv" }
+        assertEquals("normal", advTask.minDifficulty)
+        assertEquals(2, advTask.effectiveAdventureWinsTarget())
+
+        val ropeTask = parsed.tasks.first { it.id == "t_rope" }
+        assertTrue(ropeTask.matchesRopeSession(65, 35))
+        assertFalse(ropeTask.matchesRopeSession(39, 60))
+        assertFalse(ropeTask.matchesRopeSession(65, 25))
+        assertFalse(advTask.matchesRopeSession(100, 100))
     }
 }

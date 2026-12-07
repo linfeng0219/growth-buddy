@@ -109,8 +109,8 @@ class MainActivity : AppCompatActivity() {
             } else {
                 sound.playWin()
                 binding.petStageView.triggerPatAnimation()
-                binding.tvBubble.text = "太棒了！刚完成了 $mins 分钟专注，继续保持哦~"
-                Toast.makeText(this, "🎉 完成 $mins 分钟专注！", Toast.LENGTH_SHORT).show()
+                binding.tvBubble.text = "太棒了！刚用番茄时钟专注了 $mins 分钟，继续保持哦~"
+                Toast.makeText(this, "🍅 完成 $mins 分钟番茄时钟！", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -174,8 +174,45 @@ class MainActivity : AppCompatActivity() {
 
     private val adventureLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) { _ ->
-        loadChildState()
+    ) { res ->
+        val rawJson = res.data?.getStringExtra(AdventureActivity.EXTRA_ADVENTURE_RESULT_JSON).orEmpty()
+        loadChildState { latest ->
+            handleAdventureReturn(latest, rawJson)
+        }
+    }
+
+    private fun handleAdventureReturn(st: ChildState, rawJson: String) {
+        if (rawJson.isBlank()) return
+        val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
+        val sessionWins = obj.optInt("sessionTotalWins", 0)
+        if (sessionWins <= 0) return
+
+        val taskId = obj.optString("taskId", "").trim()
+        if (taskId.isNotEmpty()) {
+            val t = st.tasks.find { it.id == taskId } ?: return
+            if (isTaskDoneToday(st, t)) return
+            val qualWins = st.child.qualifyingWinsToday(t.minDifficulty)
+            val needed = t.effectiveAdventureWinsTarget()
+            if (qualWins >= needed) {
+                submitCheckin(t.id, qualWins, null, null)
+            }
+            return
+        }
+
+        val matched = st.tasks.firstOrNull { t ->
+            t.taskType == "adventure" &&
+                !isTaskDoneToday(st, t) &&
+                st.child.qualifyingWinsToday(t.minDifficulty) >= t.effectiveAdventureWinsTarget()
+        } ?: return
+        val qualWins = st.child.qualifyingWinsToday(matched.minDifficulty)
+        AlertDialog.Builder(this)
+            .setTitle("⚔️ 冒险胜利！可顺便完成今日任务")
+            .setMessage("你今日在「${matched.adventureDiffLabel()}」已胜出 $qualWins 场，满足今日任务「${matched.label}」（+${matched.pts} 成长值）的要求啦！要立即打卡并推进相关挑战连签吗？")
+            .setPositiveButton("✓ 立即打卡 +${matched.pts}") { _, _ ->
+                submitCheckin(matched.id, qualWins, null, null)
+            }
+            .setNegativeButton("先不用", null)
+            .show()
     }
 
     private val parentPortalLauncher = registerForActivityResult(
@@ -216,13 +253,30 @@ class MainActivity : AppCompatActivity() {
         val photoPath = obj.optString("photoPath", "")
 
         if (taskId.isEmpty()) {
-            sound.playWin()
-            AlertDialog.Builder(this)
-                .setTitle("🪢 自由跳绳挑战完成！")
-                .setMessage("本次用时 ${actualDuration} 秒，一共跳了 $actualCount 个，继续保持活力哦！")
-                .setPositiveButton("再来一次") { _, _ -> launchFreeRopeChallenge() }
-                .setNegativeButton("完成", null)
-                .show()
+            val st = state
+            val matchedTask = st?.tasks?.firstOrNull { t ->
+                !isTaskDoneToday(st, t) && t.matchesRopeSession(actualCount, actualDuration)
+            }
+            if (matchedTask != null) {
+                sound.playWin()
+                AlertDialog.Builder(this)
+                    .setTitle("🪢 自由跳绳达标！可顺便打卡")
+                    .setMessage("本次用时 ${actualDuration} 秒跳了 $actualCount 个，已满足今日任务「${matchedTask.label}」（${matchedTask.durationSec}秒/${matchedTask.targetCount}个 · +${matchedTask.pts} 成长值）！要顺便完成任务打卡并推进跳绳挑战连签吗？")
+                    .setPositiveButton("✓ 立即完成打卡") { _, _ ->
+                        val autoPhotoDataUrl = readRopePhotoDataUrl(photoPath)
+                        submitCheckin(matchedTask.id, actualCount, actualDuration, autoPhotoDataUrl)
+                    }
+                    .setNegativeButton("仅记录本次运动", null)
+                    .show()
+            } else {
+                sound.playWin()
+                AlertDialog.Builder(this)
+                    .setTitle("🪢 自由跳绳挑战完成！")
+                    .setMessage("本次用时 ${actualDuration} 秒，一共跳了 $actualCount 个，继续保持活力哦！")
+                    .setPositiveButton("再来一次") { _, _ -> launchFreeRopeChallenge() }
+                    .setNegativeButton("完成", null)
+                    .show()
+            }
             return@registerForActivityResult
         }
 
@@ -882,7 +936,7 @@ class MainActivity : AppCompatActivity() {
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
     }
 
-    private fun loadChildState() {
+    private fun loadChildState(onLoaded: ((ChildState) -> Unit)? = null) {
         if (!binding.mainSwipeRefresh.isRefreshing) {
             binding.topLoading.visibility = View.VISIBLE
         }
@@ -900,11 +954,15 @@ class MainActivity : AppCompatActivity() {
                 state = parsed
                 sound.setMuted(parsed.child.muted)
                 renderAll(parsed)
+                onLoaded?.invoke(parsed)
             } else {
                 Toast.makeText(this, res.error ?: "同步状态失败", Toast.LENGTH_SHORT).show()
             }
         }
     }
+
+    private fun isTaskDoneToday(st: ChildState, t: TaskItem): Boolean =
+        st.todayDoneIds.contains(t.id) || (st.todayTaskCounts[t.id] ?: 0) >= t.effectiveMaxCheckins()
 
     private fun computeStreakDays(logs: List<CheckinLog>): Int {
         val days = logs.map { it.checkinDate }.toSet()
@@ -947,12 +1005,14 @@ class MainActivity : AppCompatActivity() {
         binding.tvKidBanner.text = "${c.name}的小屋"
         val eb = c.equippedBadge
         if (eb != null) {
+            val tier = ChallengeMeta.tierStyle(eb.badgeTier)
             binding.tvEquippedBadge.visibility = View.VISIBLE
-            binding.tvEquippedBadge.text = "${eb.badgeEmoji} ${eb.badgeName}"
+            binding.tvEquippedBadge.text = "${eb.badgeEmoji} ${eb.badgeName} · ${tier.emoji}"
+            binding.tvEquippedBadge.setTextColor(tier.accentHex)
             binding.tvEquippedBadge.background = GradientDrawable().apply {
                 cornerRadius = dp(99).toFloat()
-                setColor(0xFFFFF7EA.toInt())
-                setStroke(dp(1), 0xFFE8913A.toInt())
+                setColor(tier.pillBgHex)
+                setStroke(dp(1), tier.borderHex)
             }
             binding.tvEquippedBadge.setOnClickListener {
                 sound.playPat()
@@ -1116,6 +1176,56 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderTasks(st: ChildState) {
         binding.tasksContainer.removeAllViews()
+
+        if (st.availableChallengeCount > 0) {
+            val banner = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(10), dp(12), dp(10))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(0xFFFFF8E8.toInt())
+                    setStroke(dp(1), 0xFFE8A838.toInt())
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(9) }
+                setOnClickListener {
+                    sound.playPat()
+                    challengesLauncher.launch(Intent(this@MainActivity, ChallengesActivity::class.java))
+                }
+            }
+            val bannerTextCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            bannerTextCol.addView(TextView(this).apply {
+                text = "🎁 有 ${st.availableChallengeCount} 个新打卡挑战待领取！"
+                textSize = 13.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(0xFF9C5E08.toInt())
+            })
+            bannerTextCol.addView(TextView(this).apply {
+                text = "点击去接下连续打卡挑战，赢取金/银/铜专属徽章~"
+                textSize = 11.5f
+                setTextColor(0xFF7D5A20.toInt())
+            })
+            banner.addView(bannerTextCol)
+            banner.addView(TextView(this).apply {
+                text = "去领取 ›"
+                textSize = 12f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(99).toFloat()
+                    setColor(0xFFE8913A.toInt())
+                }
+            })
+            binding.tasksContainer.addView(banner)
+        }
+
         if (st.tasks.isEmpty()) {
             val empty = TextView(this).apply {
                 text = "今天还没有分配任务，快请家长在家长端布置吧~"
@@ -1127,6 +1237,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val activeByTask = st.activeChallenges.groupBy { it.taskId }
         val todayPhotosByTask = mutableMapOf<String, MutableList<CheckinLog>>()
         val todayDate = st.today.ifEmpty { todayStr() }
         for (l in st.logs) {
@@ -1138,8 +1249,12 @@ class MainActivity : AppCompatActivity() {
         for (t in st.tasks) {
             val maxP = t.effectiveMaxCheckins()
             val curCnt = st.todayTaskCounts[t.id] ?: 0
-            val done = st.todayDoneIds.contains(t.id) || curCnt >= maxP
+            val done = isTaskDoneToday(st, t)
             val isRope = t.taskType == "rope_jump"
+            val isAdv = t.taskType == "adventure"
+            val qualWins = if (isAdv) st.child.qualifyingWinsToday(t.minDifficulty) else 0
+            val winsNeeded = t.effectiveAdventureWinsTarget()
+            val advReady = isAdv && !done && qualWins >= winsNeeded
             val taskPhotos = todayPhotosByTask[t.id].orEmpty()
             val photoCnt = maxOf(taskPhotos.size, st.todayPhotoCounts[t.id] ?: 0)
             val canShareMorePhotos = t.requirePhoto && curCnt > 0 && photoCnt < t.maxPhotos
@@ -1159,6 +1274,10 @@ class MainActivity : AppCompatActivity() {
                         isRope -> {
                             setColor(0xFFFFF7EA.toInt())
                             setStroke(dp(1), 0xFFEDC68C.toInt())
+                        }
+                        isAdv -> {
+                            setColor(0xFFF7F3FF.toInt())
+                            setStroke(dp(1), 0xFFD8B4FE.toInt())
                         }
                         else -> {
                             setColor(Color.WHITE)
@@ -1211,6 +1330,8 @@ class MainActivity : AppCompatActivity() {
                     "🎉 今日已完成（共 ${taskPhotos.size} 张瞬间） · 点击查看照片"
                 done -> "今日已完成！"
                 isRope -> "🪢 AI 跳绳：${t.durationSec} 秒跳够 ${t.targetCount} 个 · 点击开启镜头"
+                isAdv -> "⚔️ 冒险(${t.adventureDiffLabel()}) · 今日战绩 $qualWins/$winsNeeded 胜" +
+                    if (advReady) "（已达标，点击立即打卡！）" else " · 点击去打怪"
                 t.timerMode == "countdown" -> "⏱️ 倒计时 ${(t.durationSec / 60).coerceAtLeast(1)} 分钟${if (t.requirePhoto) " · 可拍照分享" else ""} · 点击开始专注"
                 t.timerMode == "countup" -> "⏱️ 正计时专注${if (t.requirePhoto) " · 可拍照分享" else ""} · 点击开始计时"
                 t.requirePhoto && maxP > 1 -> "📷 今日已打卡 $curCnt/$maxP 次（已晒 $photoCnt/${t.maxPhotos} 张）· 可继续晒照或直接打卡"
@@ -1226,6 +1347,7 @@ class MainActivity : AppCompatActivity() {
                         done && canShareMorePhotos -> 0xFFC56C14.toInt()
                         done && taskPhotos.isNotEmpty() -> 0xFF2F6B4F.toInt()
                         isRope && !done -> 0xFFB86511.toInt()
+                        isAdv && !done -> if (advReady) 0xFF2F6B4F.toInt() else 0xFF6D28D9.toInt()
                         else -> 0xFF8A7E6E.toInt()
                     }
                 )
@@ -1233,10 +1355,39 @@ class MainActivity : AppCompatActivity() {
             }
             leftCol.addView(subTv)
 
+            val taskChallenges = activeByTask[t.id].orEmpty()
+            for (ch in taskChallenges) {
+                val tier = ChallengeMeta.tierStyle(ch.badgeTier)
+                val chPill = TextView(this).apply {
+                    val dayState = if (ch.todayChecked) "今日已续✓" else "今日待打"
+                    text = "${tier.emoji} 挑战「${ch.badgeName}」 ${ch.currentStreak}/${ch.targetDays}天 · $dayState"
+                    textSize = 11f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(tier.accentHex)
+                    setPadding(dp(8), dp(2), dp(8), dp(2))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(99).toFloat()
+                        setColor(tier.pillBgHex)
+                        setStroke(dp(1), tier.borderHex)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(4) }
+                    setOnClickListener {
+                        sound.playPat()
+                        challengesLauncher.launch(Intent(this@MainActivity, ChallengesActivity::class.java))
+                    }
+                }
+                leftCol.addView(chPill)
+            }
+
             val ptsTv = TextView(this).apply {
                 text = when {
                     done && canShareMorePhotos -> "📷 晒照 ($photoCnt/${t.maxPhotos})"
                     done -> if (taskPhotos.isNotEmpty()) "📷 查看(${taskPhotos.size})" else "已领"
+                    advReady -> "✓ 打卡 +${t.pts}"
+                    isAdv -> "⚔️ ${qualWins}/${winsNeeded} · +${t.pts}"
                     !isRope && t.timerMode == "none" && !t.requirePhoto -> "✓ 打卡 +${t.pts}"
                     maxP > 1 -> "$curCnt/$maxP · +${t.pts}"
                     else -> "+${t.pts}"
@@ -1247,6 +1398,8 @@ class MainActivity : AppCompatActivity() {
                     when {
                         done && canShareMorePhotos -> 0xFFC56C14.toInt()
                         done -> 0xFF2F6B4F.toInt()
+                        advReady -> Color.WHITE
+                        isAdv -> 0xFF6D28D9.toInt()
                         !isRope && t.timerMode == "none" && !t.requirePhoto -> Color.WHITE
                         else -> 0xFFC56C14.toInt()
                     }
@@ -1257,6 +1410,8 @@ class MainActivity : AppCompatActivity() {
                     when {
                         done && canShareMorePhotos -> setColor(0xFFFDF0DF.toInt())
                         done -> setColor(Color.WHITE)
+                        advReady -> setColor(0xFF2F6B4F.toInt())
+                        isAdv -> setColor(0xFFEDE9FE.toInt())
                         !isRope && t.timerMode == "none" && !t.requirePhoto -> setColor(0xFF2F6B4F.toInt())
                         else -> setColor(0xFFFDF0DF.toInt())
                     }
@@ -1289,6 +1444,8 @@ class MainActivity : AppCompatActivity() {
                 val launchTaskFlow = {
                     when {
                         isRope -> launchRopeChallenge(t)
+                        isAdv && advReady -> submitCheckin(t.id, qualWins, null, null)
+                        isAdv -> launchAdventure(t)
                         t.timerMode == "countdown" || t.timerMode == "countup" -> launchTaskFocus(t)
                         t.requirePhoto -> showCheckinConfirmDialog(t, null, null)
                         else -> {
@@ -1306,8 +1463,11 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                if (!isRope && t.timerMode == "none" && !t.requirePhoto) {
-                    ptsTv.setOnClickListener { submitCheckin(t.id, null, null, null) }
+                if ((!isRope && !isAdv && t.timerMode == "none" && !t.requirePhoto) || advReady) {
+                    ptsTv.setOnClickListener {
+                        if (advReady) submitCheckin(t.id, qualWins, null, null)
+                        else submitCheckin(t.id, null, null, null)
+                    }
                 }
                 card.setOnClickListener { launchTaskFlow() }
             } else if (canShareMorePhotos) {
@@ -1762,7 +1922,7 @@ class MainActivity : AppCompatActivity() {
         val activeComp = st?.let { s -> s.catalog.find { it.id == (activePet?.speciesId ?: s.child.activeCompanion) } }
         val petName = st?.let { GrowthMeta.resolvePetDisplayName(it.child, it.catalog, activePet) } ?: "你的宠物"
         val intent = Intent(this, FocusActivity::class.java).apply {
-            putExtra(FocusActivity.EXTRA_TASK_TITLE, "自由专注")
+            putExtra(FocusActivity.EXTRA_TASK_TITLE, "番茄时钟")
             putExtra(FocusActivity.EXTRA_DURATION_MIN, 15)
             putExtra(FocusActivity.EXTRA_PET_STAGE, lv)
             putExtra(FocusActivity.EXTRA_PET_ASLEEP, asleep)
@@ -1772,7 +1932,7 @@ class MainActivity : AppCompatActivity() {
         focusLauncher.launch(intent)
     }
 
-    private fun launchAdventure() {
+    private fun launchAdventure(task: TaskItem? = null) {
         val st = state
         val lv = st?.let { GrowthMeta.levelForXp(it.child.xp) } ?: 0
         val asleep = st?.let { isAsleep(it.logs) } ?: false
@@ -1787,6 +1947,12 @@ class MainActivity : AppCompatActivity() {
             putExtra(AdventureActivity.EXTRA_QUIZ_DIFFICULTY, st?.child?.quizDifficulty ?: "normal")
             putExtra(AdventureActivity.EXTRA_ADVENTURE_XP_TODAY, st?.child?.adventureXpToday ?: 0)
             putExtra(AdventureActivity.EXTRA_ADVENTURE_XP_LIMIT, st?.child?.adventureXpLimit ?: 10)
+            if (task != null) {
+                putExtra(AdventureActivity.EXTRA_TASK_ID, task.id)
+                putExtra(AdventureActivity.EXTRA_TASK_LABEL, task.label)
+                putExtra(AdventureActivity.EXTRA_MIN_DIFFICULTY, task.minDifficulty)
+                putExtra(AdventureActivity.EXTRA_TARGET_WINS, task.effectiveAdventureWinsTarget())
+            }
             if (activeComp != null) putExtra(AdventureActivity.EXTRA_SPECIES_ITEM, activeComp)
         }
         adventureLauncher.launch(intent)
@@ -1869,9 +2035,9 @@ class MainActivity : AppCompatActivity() {
         val registry = listOf(
             DiscoverModuleSpec(
                 id = "focus",
-                icon = "⏱️",
-                title = "自由专注",
-                subtitle = "支持 10/15/25 分钟及自定义时长，萌宠安静陪你学",
+                icon = "🍅",
+                title = "番茄时钟",
+                subtitle = "独立学习倒计时小工具，支持 10/15/25 分钟及自定义时长，萌宠安静陪你学",
                 bgHex = 0xFFF2F8F4.toInt(),
                 strokeHex = 0xFFB8D4C3.toInt(),
                 accentHex = 0xFF2F6B4F.toInt(),
@@ -2136,9 +2302,10 @@ class MainActivity : AppCompatActivity() {
         binding.petStageView.triggerCelebration()
         val first = unlocked.first()
         val msg = unlocked.joinToString("\n\n") { item ->
+            val tier = ChallengeMeta.tierStyle(item.badgeTier)
             val rew = ChallengeMeta.rewardSummary(item.bonusXp, item.bonusCoupons)
             val rewLine = if (rew.isNotEmpty()) "\n🎁 额外获得：$rew" else ""
-            "${item.badgeEmoji} 徽章「${item.badgeName}」\n坚持连续 ${item.targetDays} 天完成「${item.taskLabel}」！$rewLine"
+            "${item.badgeEmoji} ${tier.emoji}${tier.label}「${item.badgeName}」\n坚持连续 ${item.targetDays} 天完成「${item.taskLabel}」！$rewLine"
         }
         sound.speak("恭喜你获得新徽章${first.badgeName}")
         AlertDialog.Builder(this)

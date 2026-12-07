@@ -1261,53 +1261,91 @@ type BadgeSuggestion struct {
 	BadgeEmoji string `json:"badge_emoji"`
 }
 
-func SuggestBadgesFallback(taskLabel string, targetDays int, taskType string) []BadgeSuggestion {
+func badgeTierLabel(tier string) string {
+	switch NormalizeBadgeTier(tier) {
+	case "bronze":
+		return "🥉 铜牌入门"
+	case "silver":
+		return "🥈 银牌进阶"
+	default:
+		return "🥇 金牌荣耀"
+	}
+}
+
+func SuggestBadgesFallback(taskLabel string, targetDays int, taskType, badgeTier, minDiff string) []BadgeSuggestion {
 	lbl := strings.TrimSpace(taskLabel)
 	days := clampInt(targetDays, 1, 365)
+	tier := NormalizeBadgeTier(badgeTier)
+	tierPrefix := "黄金"
+	tierEmoji := "🥇"
+	switch tier {
+	case "silver":
+		tierPrefix = "白银"
+		tierEmoji = "🥈"
+	case "bronze":
+		tierPrefix = "青铜"
+		tierEmoji = "🥉"
+	}
 	switch {
+	case taskType == "adventure" || strings.Contains(lbl, "冒险") || strings.Contains(lbl, "拖延怪"):
+		diffHint := ""
+		switch strings.ToLower(strings.TrimSpace(minDiff)) {
+		case "hard":
+			diffHint = "高阶"
+		case "normal":
+			diffHint = "智勇"
+		case "easy":
+			diffHint = "启蒙"
+		}
+		return []BadgeSuggestion{
+			{BadgeName: fmt.Sprintf("%s%s勇者", tierPrefix, diffHint), BadgeEmoji: tierEmoji},
+			{BadgeName: fmt.Sprintf("%d日屠龙小骑士", days), BadgeEmoji: "⚔️"},
+			{BadgeName: "克制拖延大英雄", BadgeEmoji: "🛡️"},
+			{BadgeName: fmt.Sprintf("%s智斗勋章", tierPrefix), BadgeEmoji: "👑"},
+		}
 	case taskType == "rope_jump" || strings.Contains(lbl, "跳绳") || strings.Contains(lbl, "运动") || strings.Contains(lbl, "跑"):
 		return []BadgeSuggestion{
+			{BadgeName: fmt.Sprintf("%s飞跃健将", tierPrefix), BadgeEmoji: tierEmoji},
 			{BadgeName: fmt.Sprintf("%d日活力小飞侠", days), BadgeEmoji: "⚡"},
 			{BadgeName: "跃动风火轮勋章", BadgeEmoji: "🔥"},
-			{BadgeName: "运动小健将", BadgeEmoji: "🏅"},
 			{BadgeName: "元气坚持之星", BadgeEmoji: "🌟"},
 		}
 	case strings.Contains(lbl, "阅读") || strings.Contains(lbl, "书") || strings.Contains(lbl, "古诗") || strings.Contains(lbl, "语文"):
 		return []BadgeSuggestion{
+			{BadgeName: fmt.Sprintf("%s书香骑士", tierPrefix), BadgeEmoji: tierEmoji},
 			{BadgeName: "故事小书虫", BadgeEmoji: "📖"},
 			{BadgeName: fmt.Sprintf("%d日书香探险家", days), BadgeEmoji: "🦉"},
-			{BadgeName: "妙笔小博士", BadgeEmoji: "✍️"},
 			{BadgeName: "博学小灯塔", BadgeEmoji: "🌟"},
 		}
 	case strings.Contains(lbl, "数学") || strings.Contains(lbl, "口算") || strings.Contains(lbl, "算"):
 		return []BadgeSuggestion{
+			{BadgeName: fmt.Sprintf("%s神算星", tierPrefix), BadgeEmoji: tierEmoji},
 			{BadgeName: "神算小天才", BadgeEmoji: "🔢"},
 			{BadgeName: fmt.Sprintf("%d天逻辑小超人", days), BadgeEmoji: "🧠"},
-			{BadgeName: "智慧齿轮章", BadgeEmoji: "⚙️"},
 			{BadgeName: "数字冒险王", BadgeEmoji: "🏆"},
 		}
 	case strings.Contains(lbl, "英语") || strings.Contains(lbl, "单词"):
 		return []BadgeSuggestion{
+			{BadgeName: fmt.Sprintf("%s双语探险家", tierPrefix), BadgeEmoji: tierEmoji},
 			{BadgeName: "小小双语星", BadgeEmoji: "🔤"},
 			{BadgeName: fmt.Sprintf("%d日英语小达人", days), BadgeEmoji: "🌍"},
 			{BadgeName: "开口勇气章", BadgeEmoji: "🎤"},
-			{BadgeName: "国际探索家", BadgeEmoji: "🚀"},
 		}
 	case strings.Contains(lbl, "琴") || strings.Contains(lbl, "画") || strings.Contains(lbl, "音") || strings.Contains(lbl, "舞"):
 		return []BadgeSuggestion{
+			{BadgeName: fmt.Sprintf("%s灵感小艺术家", tierPrefix), BadgeEmoji: tierEmoji},
 			{BadgeName: "小小艺术家", BadgeEmoji: "🎨"},
 			{BadgeName: fmt.Sprintf("%d天舞台闪耀星", days), BadgeEmoji: "🎵"},
 			{BadgeName: "指尖魔法师", BadgeEmoji: "✨"},
-			{BadgeName: "灵感小画眉", BadgeEmoji: "🌈"},
 		}
 	default:
-		shortLbl := truncateRunes(lbl, 6)
+		shortLbl := truncateRunes(lbl, 5)
 		if shortLbl == "" {
 			shortLbl = "好习惯"
 		}
 		return []BadgeSuggestion{
+			{BadgeName: fmt.Sprintf("%s%s达人", tierPrefix, shortLbl), BadgeEmoji: tierEmoji},
 			{BadgeName: fmt.Sprintf("%d日%s小标兵", days, shortLbl), BadgeEmoji: "🏅"},
-			{BadgeName: fmt.Sprintf("%s坚持之星", shortLbl), BadgeEmoji: "🌟"},
 			{BadgeName: "自律小超人", BadgeEmoji: "🦸"},
 			{BadgeName: "习惯魔法徽章", BadgeEmoji: "✨"},
 		}
@@ -1319,19 +1357,22 @@ func (c *GeminiClient) SuggestChallengeBadges(
 	cfg AISettings,
 	taskLabel string,
 	targetDays int,
-	taskType string,
+	taskType, badgeTier, minDiff string,
 ) ([]BadgeSuggestion, bool) {
 	days := clampInt(targetDays, 1, 365)
+	tierDesc := badgeTierLabel(badgeTier)
 	prompt := fmt.Sprintf(`家长要发布一个儿童连续打卡挑战：
 关联任务：%s
 任务类型：%s
+难度/要求：%s
 连续打卡目标天数：%d 天
+徽章等级：%s
 
-请推荐 4 个充满童趣、积极鼓励感、像游戏成就一样酷的荣誉徽章名称，并搭配 1 个最贴合的 Emoji。
+请结合徽章等级（金/银/铜）和任务特色，推荐 4 个充满童趣、积极鼓励感、像游戏成就一样酷的荣誉徽章名称，并搭配 1 个最贴合的 Emoji。
 请严格返回纯 JSON（不要 Markdown 代码块）：
 {"suggestions":[{"badge_name":"...","badge_emoji":"🏅"}]}
 要求：每个 badge_name 控制在 3~8 个汉字，避免说教口吻，适合 5~12 岁孩子收藏佩戴。`,
-		nonEmpty(strings.TrimSpace(taskLabel), "每日好习惯"), nonEmpty(taskType, "normal"), days)
+		nonEmpty(strings.TrimSpace(taskLabel), "每日好习惯"), nonEmpty(taskType, "normal"), nonEmpty(minDiff, "不限"), days, tierDesc)
 
 	raw, _, err := c.completeWithTemp(
 		ctx,
@@ -1343,14 +1384,14 @@ func (c *GeminiClient) SuggestChallengeBadges(
 		0.85,
 	)
 	if err != nil {
-		return SuggestBadgesFallback(taskLabel, days, taskType), false
+		return SuggestBadgesFallback(taskLabel, days, taskType, badgeTier, minDiff), false
 	}
 	var parsed struct {
 		Suggestions []BadgeSuggestion `json:"suggestions"`
 	}
 	cleaned := extractJSONObject(stripMarkdownFence(raw))
 	if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil {
-		return SuggestBadgesFallback(taskLabel, days, taskType), false
+		return SuggestBadgesFallback(taskLabel, days, taskType, badgeTier, minDiff), false
 	}
 	out := make([]BadgeSuggestion, 0, 4)
 	seen := make(map[string]bool)
@@ -1370,7 +1411,7 @@ func (c *GeminiClient) SuggestChallengeBadges(
 		}
 	}
 	if len(out) == 0 {
-		return SuggestBadgesFallback(taskLabel, days, taskType), false
+		return SuggestBadgesFallback(taskLabel, days, taskType, badgeTier, minDiff), false
 	}
 	return out, true
 }

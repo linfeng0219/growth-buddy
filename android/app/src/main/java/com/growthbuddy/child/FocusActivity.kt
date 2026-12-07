@@ -78,7 +78,7 @@ class FocusActivity : AppCompatActivity() {
         sound = NativeSoundEngine(this)
 
         taskId = intent.getStringExtra(EXTRA_TASK_ID)?.takeIf { it.isNotBlank() }
-        val title = intent.getStringExtra(EXTRA_TASK_TITLE)?.takeIf { it.isNotBlank() } ?: "自由专注"
+        val title = intent.getStringExtra(EXTRA_TASK_TITLE)?.takeIf { it.isNotBlank() } ?: "番茄时钟"
         timerMode = intent.getStringExtra(EXTRA_TIMER_MODE)?.takeIf { it == "countup" } ?: "countdown"
         val extraSec = intent.getIntExtra(EXTRA_DURATION_SEC, 0)
         selectedMinutes = intent.getIntExtra(EXTRA_DURATION_MIN, 15).coerceIn(1, 120)
@@ -86,7 +86,7 @@ class FocusActivity : AppCompatActivity() {
         if (extraSec > 0) selectedMinutes = (extraSec / 60).coerceAtLeast(1)
         remainingMillis = totalMillis
 
-        binding.tvFocusTitle.text = "⏱️ $title"
+        binding.tvFocusTitle.text = if (taskId == null) "🍅 $title" else "⏱️ $title"
 
         val petStage = intent.getIntExtra(EXTRA_PET_STAGE, 0).coerceIn(0, 5)
         val petAsleep = intent.getBooleanExtra(EXTRA_PET_ASLEEP, false)
