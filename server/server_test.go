@@ -1258,3 +1258,81 @@ func TestMultiPhotoCheckinAndChildCheckinLogsFilter(t *testing.T) {
 		t.Fatalf("expected summary row for 练琴记录")
 	}
 }
+
+func TestTimetableAndDiscoverModule(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+
+	st, reg := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName": "课表之家", "displayName": "妈妈", "username": "tt_mom", "password": "pass1234",
+		"childName": "糖果", "childUsername": "tt_kid", "childPassword": "pass1234",
+	})
+	if st != 201 {
+		t.Fatalf("register failed: %d %+v", st, reg)
+	}
+	momTok := reg["token"].(string)
+
+	st, ov := doJSON(t, ts, "GET", "/api/parent/overview", momTok, nil)
+	if st != 200 {
+		t.Fatalf("overview failed: %d", st)
+	}
+	kidID := ov["children"].([]any)[0].(map[string]any)["id"].(string)
+
+	st, kLogin := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{"username": "tt_kid", "password": "pass1234"})
+	if st != 200 {
+		t.Fatalf("kid login failed: %d", st)
+	}
+	kidTok := kLogin["token"].(string)
+
+	// 1. 默认发现页应包含 timetable 模块
+	today := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
+	st, cState := doJSON(t, ts, "GET", "/api/child/state?date="+today, kidTok, nil)
+	if st != 200 {
+		t.Fatalf("child state failed: %d", st)
+	}
+	mods := cState["child"].(map[string]any)["discover_modules"].([]any)
+	hasTT := false
+	for _, m := range mods {
+		if m == "timetable" {
+			hasTT = true
+		}
+	}
+	if !hasTT {
+		t.Fatalf("expected default discover_modules to contain timetable, got %+v", mods)
+	}
+
+	// 2. 家长写入整周课表，儿童端读取并局部更新周二课表
+	st, saved := doJSON(t, ts, "PUT", "/api/parent/children/"+kidID+"/timetable", momTok, map[string]any{
+		"entries": []map[string]any{
+			{"weekday": 1, "time_range": "08:00-08:40", "subject": "语文", "note": "带古诗本"},
+			{"weekday": 1, "time_range": "08:50-09:30", "subject": "数学", "note": ""},
+			{"weekday": 2, "time_range": "08:00-08:40", "subject": "英语", "note": "带单词卡"},
+			{"weekday": 3, "time_range": "", "subject": "   ", "note": "空科目应被忽略"},
+		},
+	})
+	if st != 200 || len(saved["entries"].([]any)) != 3 {
+		t.Fatalf("parent save timetable failed: %d %+v", st, saved)
+	}
+
+	st, gotKid := doJSON(t, ts, "GET", "/api/child/timetable", kidTok, nil)
+	if st != 200 || len(gotKid["entries"].([]any)) != 3 {
+		t.Fatalf("child get timetable failed: %d %+v", st, gotKid)
+	}
+
+	// 儿童端仅覆盖更新周二（weekday=2）课表，周一课表应完整保留
+	st, updTue := doJSON(t, ts, "PUT", "/api/child/timetable", kidTok, map[string]any{
+		"weekday": 2,
+		"entries": []map[string]any{
+			{"time_range": "08:00-08:40", "subject": "体育", "note": "穿运动鞋带跳绳"},
+			{"time_range": "08:50-09:30", "subject": "科学", "note": "带放大镜"},
+		},
+	})
+	if st != 200 || len(updTue["entries"].([]any)) != 4 {
+		t.Fatalf("child update tuesday failed: %d %+v", st, updTue)
+	}
+	entries := updTue["entries"].([]any)
+	first := entries[0].(map[string]any)
+	third := entries[2].(map[string]any)
+	if int(first["weekday"].(float64)) != 1 || first["subject"] != "语文" || int(third["weekday"].(float64)) != 2 || third["subject"] != "体育" {
+		t.Fatalf("unexpected timetable entries order/content: %+v", entries)
+	}
+}

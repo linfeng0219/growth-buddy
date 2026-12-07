@@ -461,6 +461,19 @@ func (s *Store) initSchema() error {
 			value TEXT NOT NULL DEFAULT '',
 			updated_at INTEGER NOT NULL
 		);
+
+		CREATE TABLE IF NOT EXISTS child_timetable (
+			id TEXT PRIMARY KEY,
+			family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+			child_id TEXT NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+			weekday INTEGER NOT NULL,
+			slot_order INTEGER NOT NULL,
+			time_range TEXT NOT NULL DEFAULT '',
+			subject TEXT NOT NULL,
+			note TEXT NOT NULL DEFAULT '',
+			updated_at INTEGER NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_timetable_child_day ON child_timetable(child_id, weekday, slot_order);
 	`
 	if err := s.db.ExecRaw(ddl); err != nil {
 		return err
@@ -5684,11 +5697,11 @@ func NormalizeMaxOwnedGroups(n int) int {
 	return n
 }
 
-var DefaultDiscoverModules = []string{"focus", "adventure", "dex", "rope_jump"}
+var DefaultDiscoverModules = []string{"focus", "adventure", "dex", "rope_jump", "timetable"}
 
 func isValidDiscoverModule(id string) bool {
 	switch id {
-	case "focus", "adventure", "dex", "rope_jump":
+	case "focus", "adventure", "dex", "rope_jump", "timetable":
 		return true
 	default:
 		return false
@@ -5805,4 +5818,112 @@ func (s *Store) ClearPetChatHistory(familyID, childID string) error {
 		_, err := tx.Exec("DELETE FROM pet_chat_history WHERE family_id = ? AND child_id = ?", familyID, childID)
 		return err
 	})
+}
+
+type TimetableEntryDTO struct {
+	ID        string `json:"id"`
+	Weekday   int    `json:"weekday"`
+	SlotOrder int    `json:"slot_order"`
+	TimeRange string `json:"time_range,omitempty"`
+	Subject   string `json:"subject"`
+	Note      string `json:"note,omitempty"`
+}
+
+func (s *Store) getChildTimetableLocked(tx *Tx, familyID, childID string) ([]TimetableEntryDTO, error) {
+	if err := tx.QueryRow("SELECT 1 FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+		return nil
+	}, childID, familyID); err != nil {
+		return nil, ErrNotFound
+	}
+	entries := make([]TimetableEntryDTO, 0)
+	if err := tx.Query(
+		"SELECT id, weekday, slot_order, time_range, subject, note FROM child_timetable WHERE child_id = ? AND family_id = ? ORDER BY weekday ASC, slot_order ASC",
+		func(r SQLiteRow) error {
+			entries = append(entries, TimetableEntryDTO{
+				ID:        r.String(0),
+				Weekday:   r.Int(1),
+				SlotOrder: r.Int(2),
+				TimeRange: r.String(3),
+				Subject:   r.String(4),
+				Note:      r.String(5),
+			})
+			return nil
+		}, childID, familyID,
+	); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+func (s *Store) GetChildTimetable(familyID, childID string) ([]TimetableEntryDTO, error) {
+	var out []TimetableEntryDTO
+	err := s.db.WithLock(func(tx *Tx) error {
+		var e error
+		out, e = s.getChildTimetableLocked(tx, familyID, childID)
+		return e
+	})
+	return out, err
+}
+
+func (s *Store) SaveChildTimetable(familyID, childID string, weekdayFilter int, rawEntries []TimetableEntryDTO) ([]TimetableEntryDTO, error) {
+	if weekdayFilter < 0 || weekdayFilter > 7 {
+		return nil, errors.New("星期参数无效（需为 1~7）")
+	}
+	var out []TimetableEntryDTO
+	err := s.db.WithTx(func(tx *Tx) error {
+		if err := tx.QueryRow("SELECT 1 FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+			return nil
+		}, childID, familyID); err != nil {
+			return ErrNotFound
+		}
+
+		if weekdayFilter >= 1 && weekdayFilter <= 7 {
+			if _, err := tx.Exec("DELETE FROM child_timetable WHERE family_id = ? AND child_id = ? AND weekday = ?", familyID, childID, weekdayFilter); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.Exec("DELETE FROM child_timetable WHERE family_id = ? AND child_id = ?", familyID, childID); err != nil {
+				return err
+			}
+		}
+
+		perDaySlot := make(map[int]int)
+		now := nowMs()
+		inserted := 0
+		for _, item := range rawEntries {
+			wd := item.Weekday
+			if weekdayFilter >= 1 && weekdayFilter <= 7 {
+				wd = weekdayFilter
+			}
+			if wd < 1 || wd > 7 {
+				continue
+			}
+			subj := truncateRunes(strings.TrimSpace(item.Subject), 30)
+			if subj == "" {
+				continue
+			}
+			perDaySlot[wd]++
+			slot := perDaySlot[wd]
+			if slot > 20 {
+				continue
+			}
+			inserted++
+			if inserted > 140 {
+				break
+			}
+			tr := truncateRunes(strings.TrimSpace(item.TimeRange), 32)
+			nt := truncateRunes(strings.TrimSpace(item.Note), 80)
+			if _, err := tx.Exec(
+				"INSERT INTO child_timetable (id, family_id, child_id, weekday, slot_order, time_range, subject, note, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+				GenID("tt_"), familyID, childID, wd, slot, tr, subj, nt, now,
+			); err != nil {
+				return err
+			}
+		}
+
+		var e error
+		out, e = s.getChildTimetableLocked(tx, familyID, childID)
+		return e
+	})
+	return out, err
 }

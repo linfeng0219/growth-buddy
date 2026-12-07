@@ -1895,6 +1895,20 @@ class MainActivity : AppCompatActivity() {
                     sound.playPat()
                     launchFreeRopeChallenge()
                 }
+            ),
+            DiscoverModuleSpec(
+                id = "timetable",
+                icon = "📅",
+                title = "我的课程表",
+                subtitle = "查看周一到周日每日课程安排，提前准备书包和器材",
+                bgHex = 0xFFF0F9FF.toInt(),
+                strokeHex = 0xFFBAE6FD.toInt(),
+                accentHex = 0xFF0369A1.toInt(),
+                badge = "周一至周日",
+                onOpen = {
+                    sound.playPat()
+                    startActivity(Intent(this, TimetableActivity::class.java))
+                }
             )
         )
 

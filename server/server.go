@@ -1080,6 +1080,25 @@ func (a *AppServer) handleChildAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if m == http.MethodGet && p == "/api/child/timetable" {
+		entries, err := a.store.GetChildTimetable(auth.FamilyID, targetChildID)
+		if err != nil {
+			status := 400
+			if errors.Is(err, ErrNotFound) {
+				status = 404
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"child_id": targetChildID, "entries": entries})
+		return
+	}
+
+	if m == http.MethodPut && p == "/api/child/timetable" {
+		a.handleSaveTimetable(w, r, auth.FamilyID, targetChildID)
+		return
+	}
+
 	if m == http.MethodPost && p == "/api/child/checkin" {
 		body, err := readJSONMap(r, 4*1024*1024)
 		if err != nil {
@@ -2128,6 +2147,26 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 
 	if strings.HasPrefix(p, "/api/parent/children/") {
 		rest := strings.TrimPrefix(p, "/api/parent/children/")
+		if (m == http.MethodGet || m == http.MethodPut) && strings.HasSuffix(rest, "/timetable") {
+			cid := strings.TrimSuffix(rest, "/timetable")
+			if cid != "" && !strings.Contains(cid, "/") {
+				if m == http.MethodGet {
+					entries, err := a.store.GetChildTimetable(fid, cid)
+					if err != nil {
+						status := 400
+						if errors.Is(err, ErrNotFound) {
+							status = 404
+						}
+						writeJSON(w, status, map[string]string{"error": err.Error()})
+						return
+					}
+					writeJSON(w, 200, map[string]any{"child_id": cid, "entries": entries})
+					return
+				}
+				a.handleSaveTimetable(w, r, fid, cid)
+				return
+			}
+		}
 		if m == http.MethodGet && strings.HasSuffix(rest, "/social") {
 			cid := strings.TrimSuffix(rest, "/social")
 			if cid != "" && !strings.Contains(cid, "/") {
@@ -3372,4 +3411,36 @@ func (a *AppServer) handleAdminCreateRelease(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, 201, created)
+}
+
+func (a *AppServer) handleSaveTimetable(w http.ResponseWriter, r *http.Request, familyID, childID string) {
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 256*1024+1))
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": "读取课表请求失败"})
+		return
+	}
+	if int64(len(rawBody)) > 256*1024 {
+		writeJSON(w, 400, map[string]string{"error": "课表数据过大"})
+		return
+	}
+	var payload struct {
+		Weekday int                 `json:"weekday"`
+		Entries []TimetableEntryDTO `json:"entries"`
+	}
+	if len(strings.TrimSpace(string(rawBody))) > 0 {
+		if err := json.Unmarshal(rawBody, &payload); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "无效的课表 JSON 格式"})
+			return
+		}
+	}
+	entries, err := a.store.SaveChildTimetable(familyID, childID, payload.Weekday, payload.Entries)
+	if err != nil {
+		status := 400
+		if errors.Is(err, ErrNotFound) {
+			status = 404
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"child_id": childID, "entries": entries})
 }

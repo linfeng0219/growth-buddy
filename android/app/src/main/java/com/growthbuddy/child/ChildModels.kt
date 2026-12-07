@@ -124,7 +124,7 @@ data class ChildState(
 )
 
 object GrowthMeta {
-    val DEFAULT_DISCOVER_MODULES = listOf("focus", "adventure", "dex", "rope_jump")
+    val DEFAULT_DISCOVER_MODULES = listOf("focus", "adventure", "dex", "rope_jump", "timetable")
     val LEVELS = listOf(
         LevelSpec(0, "一颗蛋", "抱抱我，完成一件小事我就会慢慢破壳哦。"),
         LevelSpec(10, "破壳啦", "哇，外面的世界好暖和！快带我去看看吧。"),
