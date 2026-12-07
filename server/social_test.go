@@ -723,7 +723,7 @@ func TestChildMaxOwnedGroupsAndDeleteGroupFlow(t *testing.T) {
 	st, upd := doJSON(t, ts, "PATCH", "/api/parent/children/"+idDa, dadATok, map[string]any{
 		"max_owned_groups": 1,
 	})
-	if st != 200 || int(upd["max_owned_groups"].(float64)) != 1 {
+	if st != 200 || int(upd["child"].(map[string]any)["max_owned_groups"].(float64)) != 1 {
 		t.Fatalf("expected max_owned_groups=1 after parent PATCH, got %d %+v", st, upd)
 	}
 
@@ -836,7 +836,7 @@ func TestChildMaxOwnedGroupsAndDeleteGroupFlow(t *testing.T) {
 	st, upd0 := doJSON(t, ts, "PATCH", "/api/parent/children/"+idDa, dadATok, map[string]any{
 		"max_owned_groups": 0,
 	})
-	if st != 200 || int(upd0["max_owned_groups"].(float64)) != 0 {
+	if st != 200 || int(upd0["child"].(map[string]any)["max_owned_groups"].(float64)) != 0 {
 		t.Fatalf("expected max_owned_groups=0 after PATCH, got %d %+v", st, upd0)
 	}
 	st, _ = doJSON(t, ts, "POST", "/api/child/groups", tokDa, map[string]any{

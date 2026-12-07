@@ -1941,6 +1941,20 @@ func (s *Store) InviteGroupMembers(groupID, actorType, actorID string, members [
 
 var ErrGroupDeleteForbidden = errors.New("只有群主才能解散并删除群聊")
 
+func (s *Store) deleteGroupDataLocked(tx *Tx, groupID string) error {
+	convKey := "group:" + groupID
+	if _, err := tx.Exec("DELETE FROM chat_media WHERE conv_key = ?", convKey); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM chat_messages WHERE conv_key = ?", convKey); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM chat_groups WHERE id = ?", groupID); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (s *Store) LeaveGroup(groupID, actorType, actorID string) error {
 	return s.db.WithTx(func(tx *Tx) error {
 		var isFam, exists int
@@ -1983,13 +1997,7 @@ func (s *Store) LeaveGroup(groupID, actorType, actorID string) error {
 			return nil
 		}, groupID)
 		if remain == 0 {
-			if _, err := tx.Exec("DELETE FROM chat_messages WHERE conv_key = ?", "group:"+groupID); err != nil {
-				return err
-			}
-			if _, err := tx.Exec("DELETE FROM chat_groups WHERE id = ?", groupID); err != nil {
-				return err
-			}
-			return nil
+			return s.deleteGroupDataLocked(tx, groupID)
 		}
 		if leavingRole == "owner" || (creatorType == actorType && creatorID == actorID) {
 			var nextType, nextID string
@@ -2038,13 +2046,7 @@ func (s *Store) DeleteGroup(groupID, actorType, actorID string) error {
 		if !isOwner {
 			return ErrGroupDeleteForbidden
 		}
-		if _, err := tx.Exec("DELETE FROM chat_messages WHERE conv_key = ?", "group:"+groupID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec("DELETE FROM chat_groups WHERE id = ?", groupID); err != nil {
-			return err
-		}
-		return nil
+		return s.deleteGroupDataLocked(tx, groupID)
 	})
 }
 
