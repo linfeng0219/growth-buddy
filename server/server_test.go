@@ -1143,7 +1143,7 @@ func TestMultiPhotoCheckinAndChildCheckinLogsFilter(t *testing.T) {
 	st, ck2 := doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{
 		"taskId": mealTaskID, "date": today, "photoData": tinyPNG,
 	})
-	if st != 200 || ck2["has_photo"] != true {
+	if st != 200 || ck2["hasPhoto"] != true {
 		t.Fatalf("meal checkin 2 failed: %d %+v", st, ck2)
 	}
 	st, ck3 := doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{
