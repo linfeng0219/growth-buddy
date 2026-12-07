@@ -62,6 +62,9 @@ class MainActivity : AppCompatActivity() {
     private val uiHandler = Handler(Looper.getMainLooper())
     private var lastAiBubbleText: String = ""
     private var lastAiBubbleAtMs: Long = 0L
+    private var lastBubbleIsDynamic: Boolean = false
+    private var activeNavTab: String = "home"
+    private val petChatHistory = mutableListOf<Pair<String, String>>()
 
     // 打卡拍照与头像选取状态
     private var pendingCaptureFile: File? = null
@@ -163,7 +166,18 @@ class MainActivity : AppCompatActivity() {
         val isNewRecord = obj.optBoolean("isNewRecord", false)
         val photoPath = obj.optString("photoPath", "")
 
-        if (completed && taskId.isNotEmpty()) {
+        if (taskId.isEmpty()) {
+            sound.playWin()
+            AlertDialog.Builder(this)
+                .setTitle("🪢 自由跳绳挑战完成！")
+                .setMessage("本次用时 ${actualDuration} 秒，一共跳了 $actualCount 个，继续保持活力哦！")
+                .setPositiveButton("再来一次") { _, _ -> launchFreeRopeChallenge() }
+                .setNegativeButton("完成", null)
+                .show()
+            return@registerForActivityResult
+        }
+
+        if (completed) {
             if (isNewRecord) {
                 Toast.makeText(this, "🎆 太厉害了！跳绳 ${actualCount} 个打破历史最高纪录！", Toast.LENGTH_LONG).show()
             }
@@ -305,6 +319,12 @@ class MainActivity : AppCompatActivity() {
         binding.homeLeftPane.layoutParams = leftLp
         binding.homeRightPane.layoutParams = rightLp
         binding.petStageView.layoutParams = stageLp
+        ResponsiveUi.applyCenteredMaxWidth(
+            this,
+            binding.discoverSection,
+            if (m.isDesktopSplit) 920 else if (m.isTablet) 680 else 1200,
+            horizontalReserveDp = 28
+        )
     }
 
     private fun setupLoginUi() {
@@ -337,7 +357,20 @@ class MainActivity : AppCompatActivity() {
         binding.btnLogout.setOnClickListener { confirmLogout() }
 
         binding.tabHome.setOnClickListener {
-            binding.mainScroll.smoothScrollTo(0, 0)
+            if (activeNavTab == "home") {
+                binding.mainScroll.smoothScrollTo(0, 0)
+            } else {
+                sound.playPat()
+                switchMainNav("home")
+            }
+        }
+        binding.tabDiscover.setOnClickListener {
+            sound.playPat()
+            if (activeNavTab == "discover") {
+                binding.discoverScroll.smoothScrollTo(0, 0)
+            } else {
+                switchMainNav("discover")
+            }
         }
         binding.tabMessages.setOnClickListener {
             sound.playPat()
@@ -362,17 +395,19 @@ class MainActivity : AppCompatActivity() {
             binding.petStageView.triggerPatAnimation()
             val line = GrowthMeta.PAT_LINES[patIndex % GrowthMeta.PAT_LINES.size]
             patIndex++
+            lastBubbleIsDynamic = false
+            lastAiBubbleText = ""
             binding.tvBubble.text = line
             if (!sound.isMuted()) {
-                sound.speak(line)
+                sound.speak(line, flush = true, allowPreset = true)
             }
         }
         binding.btnSpeak.setOnClickListener {
             val txt = binding.tvBubble.text.toString()
             if (sound.isMuted()) {
                 Toast.makeText(this, "当前已静音，点右上角声音图标即可开启", Toast.LENGTH_SHORT).show()
-            } else if (!sound.speak(txt)) {
-                sound.playPat()
+            } else if (!sound.speak(txt, flush = true, allowPreset = !lastBubbleIsDynamic)) {
+                Toast.makeText(this, "当前设备暂未开启中文语音播报，已为你保留文字显示", Toast.LENGTH_SHORT).show()
             }
         }
         binding.btnPetChat.setOnClickListener { showPetAiChatDialog() }
@@ -391,46 +426,11 @@ class MainActivity : AppCompatActivity() {
             }
         }
         binding.btnUndo.setOnClickListener { performUndo() }
-        binding.btnFreeFocus.setOnClickListener {
-            val st = state
-            val lv = st?.let { GrowthMeta.levelForXp(it.child.xp) } ?: 0
-            val asleep = st?.let { isAsleep(it.logs) } ?: false
-            val activePet = st?.let { GrowthMeta.findActivePet(it.pets, it.child.activePetId) }
-            val activeComp = st?.let { s -> s.catalog.find { it.id == (activePet?.speciesId ?: s.child.activeCompanion) } }
-            val petName = st?.let { GrowthMeta.resolvePetDisplayName(it.child, it.catalog, activePet) } ?: "你的宠物"
-            val intent = Intent(this, FocusActivity::class.java).apply {
-                putExtra(FocusActivity.EXTRA_TASK_TITLE, "自由专注")
-                putExtra(FocusActivity.EXTRA_DURATION_MIN, 15)
-                putExtra(FocusActivity.EXTRA_PET_STAGE, lv)
-                putExtra(FocusActivity.EXTRA_PET_ASLEEP, asleep)
-                putExtra(FocusActivity.EXTRA_PET_NAME, petName)
-                if (activeComp != null) putExtra(FocusActivity.EXTRA_SPECIES_ITEM, activeComp)
-            }
-            focusLauncher.launch(intent)
-        }
-        binding.btnToggleBattle.setOnClickListener {
-            val st = state
-            val lv = st?.let { GrowthMeta.levelForXp(it.child.xp) } ?: 0
-            val asleep = st?.let { isAsleep(it.logs) } ?: false
-            val activePet = st?.let { GrowthMeta.findActivePet(it.pets, it.child.activePetId) }
-            val activeComp = st?.let { s -> s.catalog.find { it.id == (activePet?.speciesId ?: s.child.activeCompanion) } }
-            val petName = st?.let { GrowthMeta.resolvePetDisplayName(it.child, it.catalog, activePet) } ?: "你的宠物"
-            val intent = Intent(this, AdventureActivity::class.java).apply {
-                putExtra(AdventureActivity.EXTRA_PET_STAGE, lv)
-                putExtra(AdventureActivity.EXTRA_PET_ASLEEP, asleep)
-                putExtra(AdventureActivity.EXTRA_PET_NAME, petName)
-                putExtra(AdventureActivity.EXTRA_CHILD_AGE, st?.child?.age ?: 7)
-                putExtra(AdventureActivity.EXTRA_QUIZ_DIFFICULTY, st?.child?.quizDifficulty ?: "normal")
-                putExtra(AdventureActivity.EXTRA_ADVENTURE_XP_TODAY, st?.child?.adventureXpToday ?: 0)
-                putExtra(AdventureActivity.EXTRA_ADVENTURE_XP_LIMIT, st?.child?.adventureXpLimit ?: 10)
-                if (activeComp != null) putExtra(AdventureActivity.EXTRA_SPECIES_ITEM, activeComp)
-            }
-            adventureLauncher.launch(intent)
-        }
-        binding.btnOpenDex.setOnClickListener {
+        binding.btnCheckinHistory.setOnClickListener {
             sound.playPat()
-            dexLauncher.launch(Intent(this, DexActivity::class.java))
+            showCheckinLogsDialog()
         }
+        switchMainNav("home")
     }
 
     private fun refreshServerFooter() {
@@ -764,6 +764,10 @@ class MainActivity : AppCompatActivity() {
                 ServerPrefs.clearChildToken(this)
                 ServerPrefs.clearParentToken(this)
                 state = null
+                petChatHistory.clear()
+                lastAiBubbleText = ""
+                lastBubbleIsDynamic = false
+                switchMainNav("home")
                 binding.etLoginUser.setText("")
                 binding.etLoginPass.setText("")
                 showLoginView("已退出登录，可在上方下拉选择账号")
@@ -901,14 +905,16 @@ class MainActivity : AppCompatActivity() {
             val praiseMsg = "📷 ${petDisplayName}看了你的「${freshReview.taskLabel}」照片：${freshReview.aiReviewComment}"
             lastAiBubbleText = praiseMsg
             lastAiBubbleAtMs = SystemClock.uptimeMillis()
+            lastBubbleIsDynamic = true
             binding.tvBubble.text = praiseMsg
             binding.petStageView.triggerPatAnimation()
             if (!sound.isMuted()) {
-                sound.speak(freshReview.aiReviewComment)
+                sound.speakDynamic(freshReview.aiReviewComment)
             }
         } else if (lastAiBubbleText.isNotEmpty() && (SystemClock.uptimeMillis() - lastAiBubbleAtMs) < 25_000L) {
             binding.tvBubble.text = lastAiBubbleText
         } else {
+            lastBubbleIsDynamic = false
             binding.tvBubble.text = defaultBubble
         }
         binding.tvPetName.text = petDisplayName
@@ -927,15 +933,8 @@ class MainActivity : AppCompatActivity() {
             binding.tabMessages.setTextColor(0xFF2F6B4F.toInt())
         }
 
-        if (c.coupons > 0) {
-            binding.btnOpenDex.text = "📖 图鉴与合影 · ${c.coupons}蛋"
-            binding.btnOpenDex.setTextColor(0xFFB86511.toInt())
-            binding.btnOpenDex.setBackgroundColor(0xFFFFF7EA.toInt())
-        } else {
-            binding.btnOpenDex.text = "📖 图鉴与合影"
-            binding.btnOpenDex.setTextColor(0xFF2F6B4F.toInt())
-            binding.btnOpenDex.setBackgroundColor(0xFFFFFDF9.toInt())
-        }
+        binding.tabDiscover.text = if (c.coupons > 0) "🧭 发现·${c.coupons}蛋" else "🧭 发现"
+        renderDiscoverModules(st)
 
         val totalDays = st.logs.map { it.checkinDate }.toSet().size
         val doneCount = st.tasks.count { st.todayDoneIds.contains(it.id) }
@@ -1422,6 +1421,323 @@ class MainActivity : AppCompatActivity() {
         val intent = Intent(this, RopeJumpActivity::class.java)
         intent.putExtra(RopeJumpActivity.EXTRA_TASK_JSON, taskJson)
         ropeChallengeLauncher.launch(intent)
+    }
+
+    private fun launchFreeFocus() {
+        val st = state
+        val lv = st?.let { GrowthMeta.levelForXp(it.child.xp) } ?: 0
+        val asleep = st?.let { isAsleep(it.logs) } ?: false
+        val activePet = st?.let { GrowthMeta.findActivePet(it.pets, it.child.activePetId) }
+        val activeComp = st?.let { s -> s.catalog.find { it.id == (activePet?.speciesId ?: s.child.activeCompanion) } }
+        val petName = st?.let { GrowthMeta.resolvePetDisplayName(it.child, it.catalog, activePet) } ?: "你的宠物"
+        val intent = Intent(this, FocusActivity::class.java).apply {
+            putExtra(FocusActivity.EXTRA_TASK_TITLE, "自由专注")
+            putExtra(FocusActivity.EXTRA_DURATION_MIN, 15)
+            putExtra(FocusActivity.EXTRA_PET_STAGE, lv)
+            putExtra(FocusActivity.EXTRA_PET_ASLEEP, asleep)
+            putExtra(FocusActivity.EXTRA_PET_NAME, petName)
+            if (activeComp != null) putExtra(FocusActivity.EXTRA_SPECIES_ITEM, activeComp)
+        }
+        focusLauncher.launch(intent)
+    }
+
+    private fun launchAdventure() {
+        val st = state
+        val lv = st?.let { GrowthMeta.levelForXp(it.child.xp) } ?: 0
+        val asleep = st?.let { isAsleep(it.logs) } ?: false
+        val activePet = st?.let { GrowthMeta.findActivePet(it.pets, it.child.activePetId) }
+        val activeComp = st?.let { s -> s.catalog.find { it.id == (activePet?.speciesId ?: s.child.activeCompanion) } }
+        val petName = st?.let { GrowthMeta.resolvePetDisplayName(it.child, it.catalog, activePet) } ?: "你的宠物"
+        val intent = Intent(this, AdventureActivity::class.java).apply {
+            putExtra(AdventureActivity.EXTRA_PET_STAGE, lv)
+            putExtra(AdventureActivity.EXTRA_PET_ASLEEP, asleep)
+            putExtra(AdventureActivity.EXTRA_PET_NAME, petName)
+            putExtra(AdventureActivity.EXTRA_CHILD_AGE, st?.child?.age ?: 7)
+            putExtra(AdventureActivity.EXTRA_QUIZ_DIFFICULTY, st?.child?.quizDifficulty ?: "normal")
+            putExtra(AdventureActivity.EXTRA_ADVENTURE_XP_TODAY, st?.child?.adventureXpToday ?: 0)
+            putExtra(AdventureActivity.EXTRA_ADVENTURE_XP_LIMIT, st?.child?.adventureXpLimit ?: 10)
+            if (activeComp != null) putExtra(AdventureActivity.EXTRA_SPECIES_ITEM, activeComp)
+        }
+        adventureLauncher.launch(intent)
+    }
+
+    private fun launchFreeRopeChallenge() {
+        val ropeLogs = (state?.logs ?: emptyList()).filter { (it.actualCount ?: 0) > 0 }
+        val prevBestCount = ropeLogs.maxOfOrNull { it.actualCount ?: 0 } ?: 0
+        val taskJson = JSONObject().apply {
+            put("taskId", "")
+            put("label", "自由跳绳挑战")
+            put("durationSec", 60)
+            put("targetCount", 60)
+            put("childName", state?.child?.name ?: "")
+            put("bestCount", prevBestCount)
+        }.toString()
+        val intent = Intent(this, RopeJumpActivity::class.java)
+        intent.putExtra(RopeJumpActivity.EXTRA_TASK_JSON, taskJson)
+        ropeChallengeLauncher.launch(intent)
+    }
+
+    private fun switchMainNav(tab: String) {
+        activeNavTab = tab
+        val isDiscover = tab == "discover"
+        binding.mainSwipeRefresh.visibility = if (isDiscover) View.GONE else View.VISIBLE
+        binding.discoverScroll.visibility = if (isDiscover) View.VISIBLE else View.GONE
+        binding.tabHome.setTextColor(if (!isDiscover) 0xFF2F6B4F.toInt() else 0xFF7D7263.toInt())
+        binding.tabHome.setBackgroundColor(if (!isDiscover) 0xFFEAF3EE.toInt() else Color.TRANSPARENT)
+        binding.tabDiscover.setTextColor(if (isDiscover) 0xFF2F6B4F.toInt() else 0xFF7D7263.toInt())
+        binding.tabDiscover.setBackgroundColor(if (isDiscover) 0xFFEAF3EE.toInt() else Color.TRANSPARENT)
+    }
+
+    private data class DiscoverModuleSpec(
+        val id: String,
+        val icon: String,
+        val title: String,
+        val subtitle: String,
+        val bgHex: Int,
+        val strokeHex: Int,
+        val accentHex: Int,
+        val badge: String = "",
+        val onOpen: () -> Unit
+    )
+
+    private fun renderDiscoverModules(st: ChildState) {
+        val container = binding.discoverCardsContainer
+        container.removeAllViews()
+        val enabledIds = st.child.discoverModules.toSet()
+        val eggBadge = if (st.child.coupons > 0) "🥚 ${st.child.coupons} 枚待领养" else ""
+        val registry = listOf(
+            DiscoverModuleSpec(
+                id = "focus",
+                icon = "⏱️",
+                title = "自由专注",
+                subtitle = "支持 10/15/25 分钟及自定义时长，萌宠安静陪你学",
+                bgHex = 0xFFF2F8F4.toInt(),
+                strokeHex = 0xFFB8D4C3.toInt(),
+                accentHex = 0xFF2F6B4F.toInt(),
+                onOpen = {
+                    sound.playPat()
+                    launchFreeFocus()
+                }
+            ),
+            DiscoverModuleSpec(
+                id = "adventure",
+                icon = "⚔️",
+                title = "冒险闯关",
+                subtitle = "分龄题库 + AI 奇思妙想 Boss 题，答错可听小老师讲题",
+                bgHex = 0xFFFAF5FF.toInt(),
+                strokeHex = 0xFFD8B4FE.toInt(),
+                accentHex = 0xFF6D28D9.toInt(),
+                badge = "战利品 ${st.child.adventureXpToday}/${st.child.adventureXpLimit}",
+                onOpen = {
+                    sound.playPat()
+                    launchAdventure()
+                }
+            ),
+            DiscoverModuleSpec(
+                id = "dex",
+                icon = "📖",
+                title = "图鉴与合影",
+                subtitle = "领养神秘蛋、切换伙伴、拍摄拍立得与生成 AI 成长日记",
+                bgHex = 0xFFFFF8EC.toInt(),
+                strokeHex = 0xFFF1DCB8.toInt(),
+                accentHex = 0xFFB8621B.toInt(),
+                badge = eggBadge,
+                onOpen = {
+                    sound.playPat()
+                    dexLauncher.launch(Intent(this, DexActivity::class.java))
+                }
+            ),
+            DiscoverModuleSpec(
+                id = "rope_jump",
+                icon = "🪢",
+                title = "跳绳挑战",
+                subtitle = "AI 视觉自动计数，随时随地来一场 60 秒活力跳绳",
+                bgHex = 0xFFEFF6FF.toInt(),
+                strokeHex = 0xFFBFDBFE.toInt(),
+                accentHex = 0xFF1D4ED8.toInt(),
+                onOpen = {
+                    sound.playPat()
+                    launchFreeRopeChallenge()
+                }
+            )
+        )
+
+        val visibleMods = registry.filter { enabledIds.contains(it.id) }
+        binding.tvDiscoverEmpty.visibility = if (visibleMods.isEmpty()) View.VISIBLE else View.GONE
+        visibleMods.forEach { mod ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(14), dp(14), dp(14))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(mod.bgHex)
+                    setStroke(dp(1), mod.strokeHex)
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+                setOnClickListener { mod.onOpen() }
+            }
+            card.addView(TextView(this).apply {
+                text = mod.icon
+                textSize = 26f
+                setPadding(0, 0, dp(12), 0)
+            })
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val titleRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            titleRow.addView(TextView(this).apply {
+                text = mod.title
+                textSize = 16f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(0xFF233128.toInt())
+            })
+            if (mod.badge.isNotEmpty()) {
+                titleRow.addView(TextView(this).apply {
+                    text = mod.badge
+                    textSize = 11f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(mod.accentHex)
+                    setPadding(dp(8), dp(2), dp(8), dp(2))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(99).toFloat()
+                        setColor(Color.WHITE)
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = dp(8) }
+                })
+            }
+            textCol.addView(titleRow)
+            textCol.addView(TextView(this).apply {
+                text = mod.subtitle
+                textSize = 12.5f
+                setTextColor(0xFF6B6052.toInt())
+                setPadding(0, dp(4), 0, 0)
+            })
+            card.addView(textCol)
+            card.addView(TextView(this).apply {
+                text = "进入 →"
+                textSize = 13f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(mod.accentHex)
+                setPadding(dp(8), 0, 0, 0)
+            })
+            container.addView(card)
+        }
+    }
+
+    private fun showCheckinLogsDialog() {
+        val st = state
+        val logs = st?.logs?.reversed().orEmpty()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(8))
+        }
+        if (logs.isEmpty()) {
+            root.addView(TextView(this).apply {
+                text = "还没有打卡记录哦，快去完成今天的第一个小任务吧~"
+                textSize = 14f
+                setTextColor(0xFF7D7263.toInt())
+                gravity = Gravity.CENTER
+                setPadding(dp(12), dp(24), dp(12), dp(24))
+            })
+        } else {
+            val today = st?.today?.ifEmpty { todayStr() } ?: todayStr()
+            logs.take(40).forEach { log ->
+                val item = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(10).toFloat()
+                        setColor(if (log.checkinDate == today) 0xFFF2F8F4.toInt() else 0xFFFFFDF9.toInt())
+                        setStroke(dp(1), 0xFFE5DCCB.toInt())
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(8) }
+                }
+                val topRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                val dateLabel = if (log.checkinDate == today) "今天" else log.checkinDate
+                topRow.addView(TextView(this).apply {
+                    text = "[$dateLabel] ${log.taskLabel}"
+                    textSize = 14f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(0xFF233128.toInt())
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                topRow.addView(TextView(this).apply {
+                    text = "+${log.pts}成长值"
+                    textSize = 12f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(0xFF2F6B4F.toInt())
+                })
+                item.addView(topRow)
+
+                val details = mutableListOf<String>()
+                if (log.actualCount != null && log.actualCount > 0) details.add("🪢 ${log.actualCount} 个")
+                if (log.actualDuration != null && log.actualDuration > 0) {
+                    val m = log.actualDuration / 60
+                    val s = log.actualDuration % 60
+                    details.add(if (m > 0) "⏱️ ${m}分${s}秒" else "⏱️ ${s}秒")
+                }
+                if (details.isNotEmpty() || (log.hasPhoto && log.photoUrl.isNotEmpty())) {
+                    val subRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, dp(4), 0, 0)
+                    }
+                    subRow.addView(TextView(this).apply {
+                        text = details.joinToString(" · ")
+                        textSize = 12f
+                        setTextColor(0xFF7D7263.toInt())
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    if (log.hasPhoto && log.photoUrl.isNotEmpty()) {
+                        subRow.addView(Button(this).apply {
+                            text = "📷 查看照片"
+                            textSize = 11.5f
+                            isAllCaps = false
+                            setTextColor(0xFF2F6B4F.toInt())
+                            setPadding(dp(8), 0, dp(8), 0)
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                dp(30)
+                            )
+                            setOnClickListener { showCheckinPhotoViewDialog(log.taskLabel, log.photoUrl) }
+                        })
+                    }
+                    item.addView(subRow)
+                }
+                if (log.aiReviewComment.isNotEmpty()) {
+                    item.addView(TextView(this).apply {
+                        text = "💡 小伙伴评语：${log.aiReviewComment}"
+                        textSize = 12f
+                        setTextColor(0xFFB8621B.toInt())
+                        setPadding(0, dp(4), 0, 0)
+                    })
+                }
+                root.addView(item)
+            }
+        }
+        val scroll = ScrollView(this).apply { addView(root) }
+        AlertDialog.Builder(this)
+            .setTitle("📋 我的打卡记录（共 ${logs.size} 条）")
+            .setView(scroll)
+            .setPositiveButton("关闭", null)
+            .show()
     }
 
     private fun submitCheckin(
@@ -2100,49 +2416,176 @@ class MainActivity : AppCompatActivity() {
         }
         val activePet = st?.let { GrowthMeta.findActivePet(it.pets, it.child.activePetId) }
         val petName = st?.let { GrowthMeta.resolvePetDisplayName(it.child, it.catalog, activePet) } ?: "小伙伴"
-        val wrap = LinearLayout(this).apply {
+
+        val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(6))
+            setPadding(dp(16), dp(10), dp(16), dp(8))
+        }
+        val historyBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        val historyScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(250)
+            )
+            addView(historyBox)
+        }
+        outer.addView(historyScroll)
+
+        fun renderChatHistory() {
+            historyBox.removeAllViews()
+            if (petChatHistory.isEmpty()) {
+                historyBox.addView(TextView(this).apply {
+                    text = "💬 和${petName}开始连续聊天吧！它会记住刚才聊过的内容哦~"
+                    textSize = 13f
+                    setTextColor(0xFF8A7E6E.toInt())
+                    gravity = Gravity.CENTER
+                    setPadding(dp(12), dp(36), dp(12), dp(36))
+                })
+                return
+            }
+            petChatHistory.forEach { (role, content) ->
+                val isUser = role == "user"
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = if (isUser) Gravity.END else Gravity.START
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(8) }
+                }
+                val bubble = TextView(this).apply {
+                    text = if (isUser) content else "🐾 $content"
+                    textSize = 13.5f
+                    setTextColor(if (isUser) Color.WHITE else 0xFF233128.toInt())
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                    maxWidth = dp(260)
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(12).toFloat()
+                        setColor(if (isUser) 0xFF2F6B4F.toInt() else 0xFFFBF2E3.toInt())
+                    }
+                }
+                row.addView(bubble)
+                historyBox.addView(row)
+            }
+            historyScroll.post { historyScroll.fullScroll(View.FOCUS_DOWN) }
+        }
+        renderChatHistory()
+
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
         }
         val input = EditText(this).apply {
-            hint = "想对${petName}说什么？（比如：我今天做完作业啦）"
+            hint = "继续和${petName}聊点什么..."
             maxLines = 3
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        wrap.addView(input)
-        AlertDialog.Builder(this)
-            .setTitle("💬 和${petName}聊聊天")
-            .setView(wrap)
-            .setPositiveButton("发送") { _, _ ->
-                val txt = input.text.toString().trim()
-                requestPetAiTalk(txt.ifEmpty { "和你说说话，给我加加油吧！" })
+        val btnSend = Button(this).apply {
+            text = "发送"
+            textSize = 13f
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(10).toFloat()
+                setColor(0xFF2F6B4F.toInt())
             }
-            .setNegativeButton("取消", null)
-            .show()
+            layoutParams = LinearLayout.LayoutParams(dp(68), dp(40)).apply { marginStart = dp(8) }
+        }
+        inputRow.addView(input)
+        inputRow.addView(btnSend)
+        outer.addView(inputRow)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("💬 和${petName}连续对话")
+            .setView(outer)
+            .setNeutralButton("🧹 新话题", null)
+            .setNegativeButton("关闭", null)
+            .create()
+
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
+                api.request("DELETE", "/api/child/ai/pet-talk/history") { _ ->
+                    petChatHistory.clear()
+                    renderChatHistory()
+                    Toast.makeText(this, "已开启新话题，${petName}准备好啦！", Toast.LENGTH_SHORT).show()
+                }
+            }
+            btnSend.setOnClickListener {
+                val txt = input.text.toString().trim()
+                if (txt.isEmpty()) return@setOnClickListener
+                input.setText("")
+                btnSend.isEnabled = false
+                petChatHistory.add("user" to txt)
+                renderChatHistory()
+                requestPetAiTalk(txt) {
+                    btnSend.isEnabled = true
+                    if (dialog.isShowing) {
+                        renderChatHistory()
+                    }
+                }
+            }
+        }
+        dialog.show()
+
+        // 同步服务器持久化的近期对话记录，重进 App 也能接上刚才的话题
+        api.request("GET", "/api/child/ai/pet-talk/history") { res ->
+            if (!dialog.isShowing || !res.ok || res.json == null) return@request
+            syncPetHistoryFromJson(res.json)
+            renderChatHistory()
+        }
     }
 
-    private fun requestPetAiTalk(userMsg: String) {
+    private fun syncPetHistoryFromJson(json: JSONObject) {
+        val arr = json.optJSONArray("history") ?: return
+        petChatHistory.clear()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val role = o.optString("role", "")
+            val content = o.optString("content", "")
+            if (role.isNotEmpty() && content.isNotEmpty()) {
+                petChatHistory.add(role to content)
+            }
+        }
+    }
+
+    private fun requestPetAiTalk(userMsg: String, onComplete: (() -> Unit)? = null) {
         val st = state
         if (st != null && (st.child.needsStarterPet || st.pets.isEmpty())) {
             showStarterPetPickerDialog(st)
+            onComplete?.invoke()
             return
         }
         val activePet = st?.let { GrowthMeta.findActivePet(it.pets, it.child.activePetId) }
         val petName = st?.let { GrowthMeta.resolvePetDisplayName(it.child, it.catalog, activePet) } ?: "小伙伴"
-        sound.playPat()
         binding.petStageView.triggerPatAnimation()
+        lastBubbleIsDynamic = true
         binding.tvBubble.text = "💭 ${petName}正在竖起耳朵想怎么回复你..."
 
         api.request("POST", "/api/child/ai/pet-talk", JSONObject().put("message", userMsg)) { res ->
             if (isFinishing || isDestroyed) return@request
             val reply = res.json?.optString("reply", "")?.trim().orEmpty()
                 .ifEmpty { GrowthMeta.PAT_LINES[patIndex++ % GrowthMeta.PAT_LINES.size] }
+            if (res.json != null && res.json.has("history")) {
+                syncPetHistoryFromJson(res.json)
+            } else {
+                petChatHistory.add("assistant" to reply)
+            }
             lastAiBubbleText = reply
             lastAiBubbleAtMs = SystemClock.uptimeMillis()
+            lastBubbleIsDynamic = true
             binding.tvBubble.text = reply
             binding.petStageView.triggerPatAnimation()
             if (!sound.isMuted()) {
-                sound.speak(reply)
+                sound.speakDynamic(reply)
             }
+            onComplete?.invoke()
         }
     }
 

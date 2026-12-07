@@ -1478,9 +1478,25 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 		return
 	}
 
+	if m == http.MethodGet && p == "/api/child/ai/pet-talk/history" {
+		writeJSON(w, 200, map[string]any{
+			"history": a.store.ListRecentPetChatTurns(familyID, childID, 20),
+		})
+		return
+	}
+
+	if m == http.MethodDelete && p == "/api/child/ai/pet-talk/history" {
+		if err := a.store.ClearPetChatHistory(familyID, childID); err != nil {
+			writeJSON(w, 500, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "history": []PetChatTurn{}})
+		return
+	}
+
 	if m == http.MethodPost && p == "/api/child/ai/pet-talk" {
 		body, _ := readJSONMap(r, 0)
-		msg := mapStr(body, "message")
+		msg := strings.TrimSpace(mapStr(body, "message"))
 		st, err := a.store.GetChildState(familyID, childID, serverToday())
 		if err != nil {
 			writeJSON(w, 404, map[string]string{"error": "孩子档案不存在"})
@@ -1489,9 +1505,13 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 		fallback := localFallbackPetTalk(st)
 		cfg, cfgErr := a.store.GetAISettings()
 		if cfgErr != nil || !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
+			if msg != "" {
+				_ = a.store.AppendPetChatTurn(familyID, childID, msg, fallback)
+			}
 			writeJSON(w, 200, map[string]any{
 				"reply":        fallback,
 				"ai_generated": false,
+				"history":      a.store.ListRecentPetChatTurns(familyID, childID, 20),
 			})
 			return
 		}
@@ -1511,7 +1531,8 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 		if lvIdx >= 0 && lvIdx < len(Levels) {
 			lvName = Levels[lvIdx].Name
 		}
-		reply, aiErr := a.gemini.GeneratePetReply(
+		history := a.store.ListRecentPetChatTurns(familyID, childID, 12)
+		reply, aiErr := a.gemini.GeneratePetReplyWithHistory(
 			r.Context(),
 			cfg,
 			st.Child.Name,
@@ -1521,19 +1542,30 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 			len(st.TodayDoneIDs),
 			len(st.Tasks),
 			st.Child.PetHealth,
+			history,
 			msg,
 		)
 		if aiErr != nil || strings.TrimSpace(reply) == "" {
+			if msg != "" {
+				_ = a.store.AppendPetChatTurn(familyID, childID, msg, fallback)
+			}
 			writeJSON(w, 200, map[string]any{
 				"reply":        fallback,
 				"ai_generated": false,
+				"history":      a.store.ListRecentPetChatTurns(familyID, childID, 20),
 			})
 			return
 		}
+		askToSave := msg
+		if askToSave == "" {
+			askToSave = "和我打个招呼"
+		}
+		_ = a.store.AppendPetChatTurn(familyID, childID, askToSave, reply)
 		writeJSON(w, 200, map[string]any{
 			"reply":        reply,
 			"ai_generated": true,
 			"model":        cfg.Model,
+			"history":      a.store.ListRecentPetChatTurns(familyID, childID, 20),
 		})
 		return
 	}
@@ -2089,17 +2121,28 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 				if avData == nil {
 					avData = mapOptStr(body, "avatarData")
 				}
+				var discoverMods *[]string
+				if rawMods, ok := body["discover_modules"]; ok {
+					if rawArr, ok2 := rawMods.([]any); ok2 {
+						list := make([]string, 0, len(rawArr))
+						for _, item := range rawArr {
+							list = append(list, strings.TrimSpace(fmt.Sprint(item)))
+						}
+						discoverMods = &list
+					}
+				}
 				updated, err := a.store.UpdateChild(fid, cid, UpdateChildInput{
-					Name:           mapOptStr(body, "name"),
-					AvatarIdx:      avIdx,
-					AvatarData:     avData,
-					Pin:            mapOptStr(body, "pin"),
-					PetID:          mapOptStr(body, "pet_id"),
-					PetName:        mapOptStr(body, "pet_name"),
-					Username:       mapOptStr(body, "username"),
-					Password:       mapOptStr(body, "password"),
-					Age:            mapOptInt(body, "age"),
-					QuizDifficulty: mapOptStr(body, "quiz_difficulty"),
+					Name:            mapOptStr(body, "name"),
+					AvatarIdx:       avIdx,
+					AvatarData:      avData,
+					Pin:             mapOptStr(body, "pin"),
+					PetID:           mapOptStr(body, "pet_id"),
+					PetName:         mapOptStr(body, "pet_name"),
+					Username:        mapOptStr(body, "username"),
+					Password:        mapOptStr(body, "password"),
+					Age:             mapOptInt(body, "age"),
+					QuizDifficulty:  mapOptStr(body, "quiz_difficulty"),
+					DiscoverModules: discoverMods,
 				})
 				if errors.Is(err, ErrNotFound) {
 					writeJSON(w, 404, map[string]string{"error": "孩子档案不存在"})

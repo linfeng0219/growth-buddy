@@ -982,3 +982,134 @@ func TestChildAIEndpointsCustomQuizAndPolaroidCaption(t *testing.T) {
 		t.Fatalf("polaroid-caption endpoint failed: %d %+v", st, capRes)
 	}
 }
+
+func TestDiscoverModulesConfigAndPetChatContinuity(t *testing.T) {
+	var mu sync.Mutex
+	var capturedBodies []string
+	mockAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		capturedBodies = append(capturedBodies, string(raw))
+		turn := len(capturedBodies)
+		mu.Unlock()
+		reply := "哇，第一轮收到你的口算成就啦！"
+		if turn >= 2 {
+			reply = "记得你刚练完口算，明天可以试试应用题小挑战哦~"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []map[string]any{
+				{"message": map[string]any{"content": reply}},
+			},
+		})
+	}))
+	defer mockAI.Close()
+
+	dir := t.TempDir()
+	store, err := NewStore(filepath.Join(dir, "disc_pet.db"), filepath.Join(dir, "rel"))
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	defer store.Close()
+
+	app := NewAppServer(store, "")
+	ts := httptest.NewServer(app)
+	defer func() {
+		app.WaitAIBackground()
+		ts.Close()
+	}()
+
+	pStr := func(s string) *string { return &s }
+	pBool := func(b bool) *bool { return &b }
+	if _, err := store.SaveAISettings(AISettingsInput{
+		Provider: pStr("qwen"),
+		Enabled:  pBool(true),
+		APIKey:   pStr("sk-pet-chat-test"),
+		Model:    pStr("qwen3.8-flash"),
+		BaseURL:  pStr(mockAI.URL),
+	}); err != nil {
+		t.Fatalf("SaveAISettings failed: %v", err)
+	}
+
+	st, reg := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName":    "发现与记忆测试家",
+		"displayName":   "妈妈",
+		"username":      "disc_mom",
+		"password":      "pass1234",
+		"childName":     "糯米",
+		"childUsername": "disc_kid",
+		"childPassword": "kid1234",
+	})
+	if st != 201 {
+		t.Fatalf("register-family failed: %d %+v", st, reg)
+	}
+	momTok := reg["token"].(string)
+	kidID := reg["firstChildId"].(string)
+
+	st, kLogin := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{
+		"username": "disc_kid", "password": "kid1234",
+	})
+	if st != 200 {
+		t.Fatalf("kid login failed: %d %+v", st, kLogin)
+	}
+	kidTok := kLogin["token"].(string)
+	today := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
+	_, _ = doJSON(t, ts, "POST", "/api/child/starter-pet", kidTok, map[string]any{"speciesId": "b0", "date": today})
+
+	// 1. 默认发现页 4 个模块全开，家长调整为 ["focus","dex"] 后 /api/child/state 立即同步；设为空数组 [] 也必须保留为空
+	st, childState0 := doJSON(t, ts, "GET", "/api/child/state?date="+today, kidTok, nil)
+	if st != 200 || len(childState0["child"].(map[string]any)["discover_modules"].([]any)) != 4 {
+		t.Fatalf("expected default 4 discover_modules, got %d %+v", st, childState0)
+	}
+	st, updRes := doJSON(t, ts, "PATCH", "/api/parent/children/"+kidID, momTok, map[string]any{
+		"discover_modules": []string{"focus", "dex", "invalid_mod"},
+	})
+	if st != 200 {
+		t.Fatalf("update discover_modules failed: %d %+v", st, updRes)
+	}
+	st, childState1 := doJSON(t, ts, "GET", "/api/child/state?date="+today, kidTok, nil)
+	mods1 := childState1["child"].(map[string]any)["discover_modules"].([]any)
+	if st != 200 || len(mods1) != 2 || mods1[0] != "focus" || mods1[1] != "dex" {
+		t.Fatalf("expected child discover_modules [focus dex], got %+v", mods1)
+	}
+	st, _ = doJSON(t, ts, "PATCH", "/api/parent/children/"+kidID, momTok, map[string]any{
+		"discover_modules": []string{},
+	})
+	if st != 200 {
+		t.Fatalf("clear discover_modules failed: %d", st)
+	}
+	st, childStateEmpty := doJSON(t, ts, "GET", "/api/child/state?date="+today, kidTok, nil)
+	modsEmpty := childStateEmpty["child"].(map[string]any)["discover_modules"].([]any)
+	if st != 200 || len(modsEmpty) != 0 {
+		t.Fatalf("expected explicit empty discover_modules [], got %+v", modsEmpty)
+	}
+
+	// 2. 宠物连续多轮对话上下文：第 2 轮请求上游时必须携带第 1 轮问答记录，并支持查询与清空历史
+	st, talk1 := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "我刚才做完了20道口算题"})
+	if st != 200 || talk1["ai_generated"] != true {
+		t.Fatalf("pet talk #1 failed: %d %+v", st, talk1)
+	}
+	st, talk2 := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "那我明天接着练点什么好呀？"})
+	if st != 200 || talk2["ai_generated"] != true {
+		t.Fatalf("pet talk #2 failed: %d %+v", st, talk2)
+	}
+
+	mu.Lock()
+	body2 := ""
+	if len(capturedBodies) >= 2 {
+		body2 = capturedBodies[1]
+	}
+	mu.Unlock()
+	if !strings.Contains(body2, "我刚才做完了20道口算题") || !strings.Contains(body2, "第一轮收到你的口算成就啦") {
+		t.Fatalf("expected turn #2 upstream payload to include turn #1 history, got: %s", body2)
+	}
+
+	st, histRes := doJSON(t, ts, "GET", "/api/child/ai/pet-talk/history", kidTok, nil)
+	if st != 200 || len(histRes["history"].([]any)) != 4 {
+		t.Fatalf("expected 4 pet chat messages in history, got %d %+v", st, histRes)
+	}
+	st, clrRes := doJSON(t, ts, "DELETE", "/api/child/ai/pet-talk/history", kidTok, nil)
+	if st != 200 || len(clrRes["history"].([]any)) != 0 {
+		t.Fatalf("expected cleared pet chat history, got %d %+v", st, clrRes)
+	}
+}

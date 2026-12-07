@@ -443,6 +443,16 @@ func (s *Store) initSchema() error {
 		);
 		CREATE INDEX IF NOT EXISTS idx_custom_quiz_family ON custom_quiz_questions(family_id, created_at DESC);
 
+		CREATE TABLE IF NOT EXISTS pet_chat_history (
+			id TEXT PRIMARY KEY,
+			family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+			child_id TEXT NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+			role TEXT NOT NULL,
+			content TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_pet_chat_child ON pet_chat_history(child_id, created_at DESC);
+
 		CREATE TABLE IF NOT EXISTS system_settings (
 			key TEXT PRIMARY KEY,
 			value TEXT NOT NULL DEFAULT '',
@@ -470,6 +480,7 @@ func (s *Store) initSchema() error {
 		{"children", "last_health_date", "last_health_date TEXT NOT NULL DEFAULT ''"},
 		{"children", "age", "age INTEGER NOT NULL DEFAULT 7"},
 		{"children", "quiz_difficulty", "quiz_difficulty TEXT NOT NULL DEFAULT 'normal'"},
+		{"children", "discover_modules", "discover_modules TEXT NOT NULL DEFAULT ''"},
 		{"children", "adventure_win_date", "adventure_win_date TEXT NOT NULL DEFAULT ''"},
 		{"children", "adventure_win_xp", "adventure_win_xp INTEGER NOT NULL DEFAULT 0"},
 		{"children", "friend_code", "friend_code TEXT NOT NULL DEFAULT ''"},
@@ -1050,28 +1061,29 @@ type ChildPetDTO struct {
 }
 
 type ChildSummaryDTO struct {
-	ID               string  `json:"id"`
-	Name             string  `json:"name"`
-	AvatarIdx        int     `json:"avatar_idx"`
-	AvatarURL        string  `json:"avatar_url"`
-	PetName          string  `json:"pet_name"`
-	ActivePetID      string  `json:"active_pet_id"`
-	NeedsStarterPet  bool    `json:"needs_starter_pet"`
-	XP               int     `json:"xp"`
-	Coupons          int     `json:"coupons"`
-	ActiveCompanion  *string `json:"active_companion"`
-	Muted            bool    `json:"muted"`
-	HasPin           bool    `json:"has_pin"`
-	PetHealth        string  `json:"pet_health"`
-	HealProgress     int     `json:"heal_progress"`
-	HealTarget       int     `json:"heal_target"`
-	Age              int     `json:"age"`
-	QuizDifficulty   string  `json:"quiz_difficulty"`
-	UnreadLetters    int     `json:"unread_letters"`
-	UnreadChat       int     `json:"unread_chat"`
-	PendingFriends   int     `json:"pending_friend_requests"`
-	AdventureXPToday int     `json:"adventure_xp_today"`
-	AdventureXPLimit int     `json:"adventure_xp_limit"`
+	ID               string   `json:"id"`
+	Name             string   `json:"name"`
+	AvatarIdx        int      `json:"avatar_idx"`
+	AvatarURL        string   `json:"avatar_url"`
+	PetName          string   `json:"pet_name"`
+	ActivePetID      string   `json:"active_pet_id"`
+	NeedsStarterPet  bool     `json:"needs_starter_pet"`
+	XP               int      `json:"xp"`
+	Coupons          int      `json:"coupons"`
+	ActiveCompanion  *string  `json:"active_companion"`
+	Muted            bool     `json:"muted"`
+	HasPin           bool     `json:"has_pin"`
+	PetHealth        string   `json:"pet_health"`
+	HealProgress     int      `json:"heal_progress"`
+	HealTarget       int      `json:"heal_target"`
+	Age              int      `json:"age"`
+	QuizDifficulty   string   `json:"quiz_difficulty"`
+	DiscoverModules  []string `json:"discover_modules"`
+	UnreadLetters    int      `json:"unread_letters"`
+	UnreadChat       int      `json:"unread_chat"`
+	PendingFriends   int      `json:"pending_friend_requests"`
+	AdventureXPToday int      `json:"adventure_xp_today"`
+	AdventureXPLimit int      `json:"adventure_xp_limit"`
 }
 
 type ChildStateDTO struct {
@@ -1422,7 +1434,7 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 	s.syncChildHealthLocked(tx, childID, todayStr)
 	var child ChildSummaryDTO
 	err := tx.QueryRow(`
-		SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, xp, coupons, muted, pin, age, quiz_difficulty, adventure_win_date, adventure_win_xp
+		SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, xp, coupons, muted, pin, age, quiz_difficulty, adventure_win_date, adventure_win_xp, COALESCE(discover_modules, '')
 		FROM children WHERE id = ? AND family_id = ?
 	`, func(r SQLiteRow) error {
 		cid := r.String(0)
@@ -1444,6 +1456,7 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 			HealTarget:       0,
 			Age:              NormalizeAge(r.Int(9)),
 			QuizDifficulty:   NormalizeDifficulty(r.String(10)),
+			DiscoverModules:  parseDiscoverModulesJSON(r.String(13)),
 			AdventureXPToday: advXP,
 			AdventureXPLimit: DailyAdventureXPLimit,
 		}
@@ -2652,10 +2665,10 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 		}, familyID)
 
 		type rawKid struct {
-			id, name, username, passHash, pin, quizDiff string
-			avatarIdx, xp, coupons, age                 int
-			hasAvatarData                               bool
-			avatarUpdatedAt                             int64
+			id, name, username, passHash, pin, quizDiff, discoverRaw string
+			avatarIdx, xp, coupons, age                              int
+			hasAvatarData                                            bool
+			avatarUpdatedAt                                          int64
 		}
 		kidIDs := make([]string, 0)
 		_ = tx.Query("SELECT id FROM children WHERE family_id = ? ORDER BY created_at ASC", func(r SQLiteRow) error {
@@ -2666,13 +2679,14 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 			s.syncChildHealthLocked(tx, kidID, todayStr)
 		}
 		rawKids := make([]rawKid, 0)
-		_ = tx.Query("SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, username, password_hash, pin, xp, coupons, age, quiz_difficulty FROM children WHERE family_id = ? ORDER BY created_at ASC", func(r SQLiteRow) error {
+		_ = tx.Query("SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, username, password_hash, pin, xp, coupons, age, quiz_difficulty, COALESCE(discover_modules, '') FROM children WHERE family_id = ? ORDER BY created_at ASC", func(r SQLiteRow) error {
 			rawKids = append(rawKids, rawKid{
 				id: r.String(0), name: r.String(1), avatarIdx: clampAvatarIdx(r.Int(2)),
 				hasAvatarData: r.Int(3) != 0, avatarUpdatedAt: r.Int64(4),
 				username: r.String(5), passHash: r.String(6), pin: r.String(7),
 				xp: r.Int(8), coupons: r.Int(9),
 				age: NormalizeAge(r.Int(10)), quizDiff: NormalizeDifficulty(r.String(11)),
+				discoverRaw: r.String(12),
 			})
 			return nil
 		}, familyID)
@@ -2745,6 +2759,7 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 				"heal_target":       healTargetForHealth(petHealth),
 				"age":               c.age,
 				"quiz_difficulty":   c.quizDiff,
+				"discover_modules":  parseDiscoverModulesJSON(c.discoverRaw),
 				"active_companion":  activeSp,
 				"tasks":             myTasks,
 				"today_done_ids":    todayDone,
@@ -3037,32 +3052,33 @@ func (s *Store) CreateChild(familyID, name string, avatarIdx int, pin, username,
 		); err != nil {
 			return err
 		}
-		res = map[string]any{"id": id, "name": cleanName, "username": cleanUser, "age": normAge, "quiz_difficulty": normDiff}
+		res = map[string]any{"id": id, "name": cleanName, "username": cleanUser, "age": normAge, "quiz_difficulty": normDiff, "discover_modules": append([]string(nil), DefaultDiscoverModules...)}
 		return nil
 	})
 	return res, err
 }
 
 type UpdateChildInput struct {
-	Name           *string `json:"name"`
-	AvatarIdx      *int    `json:"avatar_idx"`
-	AvatarData     *string `json:"avatar_data"`
-	Pin            *string `json:"pin"`
-	PetID          *string `json:"pet_id"`
-	PetName        *string `json:"pet_name"`
-	Username       *string `json:"username"`
-	Password       *string `json:"password"`
-	Age            *int    `json:"age"`
-	QuizDifficulty *string `json:"quiz_difficulty"`
-	XP             *int    `json:"xp"`
-	Coupons        *int    `json:"coupons"`
+	Name            *string   `json:"name"`
+	AvatarIdx       *int      `json:"avatar_idx"`
+	AvatarData      *string   `json:"avatar_data"`
+	Pin             *string   `json:"pin"`
+	PetID           *string   `json:"pet_id"`
+	PetName         *string   `json:"pet_name"`
+	Username        *string   `json:"username"`
+	Password        *string   `json:"password"`
+	Age             *int      `json:"age"`
+	QuizDifficulty  *string   `json:"quiz_difficulty"`
+	DiscoverModules *[]string `json:"discover_modules"`
+	XP              *int      `json:"xp"`
+	Coupons         *int      `json:"coupons"`
 }
 
 func (s *Store) updateChildLocked(tx *Tx, familyID, childID string, in UpdateChildInput) (map[string]any, error) {
-	var curName, curUser, curPassHash, curPassPlain, curPin, curAvatarData, curDiff string
+	var curName, curUser, curPassHash, curPassPlain, curPin, curAvatarData, curDiff, curDiscoverRaw string
 	var curAvatar, curAge int
 	var curAvatarUpdated int64
-	if err := tx.QueryRow("SELECT name, avatar_idx, avatar_data, avatar_updated_at, username, password_hash, password_plain, pin, age, quiz_difficulty FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+	if err := tx.QueryRow("SELECT name, avatar_idx, avatar_data, avatar_updated_at, username, password_hash, password_plain, pin, age, quiz_difficulty, COALESCE(discover_modules, '') FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
 		curName = r.String(0)
 		curAvatar = clampAvatarIdx(r.Int(1))
 		curAvatarData = r.String(2)
@@ -3073,6 +3089,7 @@ func (s *Store) updateChildLocked(tx *Tx, familyID, childID string, in UpdateChi
 		curPin = r.String(7)
 		curAge = NormalizeAge(r.Int(8))
 		curDiff = NormalizeDifficulty(r.String(9))
+		curDiscoverRaw = r.String(10)
 		return nil
 	}, childID, familyID); err != nil {
 		return nil, ErrNotFound
@@ -3159,22 +3176,26 @@ func (s *Store) updateChildLocked(tx *Tx, familyID, childID string, in UpdateChi
 	if in.QuizDifficulty != nil {
 		curDiff = NormalizeDifficulty(*in.QuizDifficulty)
 	}
+	if in.DiscoverModules != nil {
+		curDiscoverRaw = encodeDiscoverModulesJSON(*in.DiscoverModules)
+	}
 
 	if _, err := tx.Exec(
-		"UPDATE children SET name = ?, avatar_idx = ?, avatar_data = ?, avatar_updated_at = ?, username = ?, password_hash = ?, password_plain = ?, pin = ?, age = ?, quiz_difficulty = ? WHERE id = ? AND family_id = ?",
-		curName, curAvatar, curAvatarData, curAvatarUpdated, curUser, curPassHash, curPassPlain, curPin, curAge, curDiff, childID, familyID,
+		"UPDATE children SET name = ?, avatar_idx = ?, avatar_data = ?, avatar_updated_at = ?, username = ?, password_hash = ?, password_plain = ?, pin = ?, age = ?, quiz_difficulty = ?, discover_modules = ? WHERE id = ? AND family_id = ?",
+		curName, curAvatar, curAvatarData, curAvatarUpdated, curUser, curPassHash, curPassPlain, curPin, curAge, curDiff, curDiscoverRaw, childID, familyID,
 	); err != nil {
 		return nil, err
 	}
 	return map[string]any{
-		"id":              childID,
-		"name":            curName,
-		"avatar_idx":      curAvatar,
-		"avatar_url":      avatarURL("child", childID, curAvatarData != "", curAvatarUpdated),
-		"username":        curUser,
-		"has_password":    curPassHash != "",
-		"age":             curAge,
-		"quiz_difficulty": curDiff,
+		"id":               childID,
+		"name":             curName,
+		"avatar_idx":       curAvatar,
+		"avatar_url":       avatarURL("child", childID, curAvatarData != "", curAvatarUpdated),
+		"username":         curUser,
+		"has_password":     curPassHash != "",
+		"age":              curAge,
+		"quiz_difficulty":  curDiff,
+		"discover_modules": parseDiscoverModulesJSON(curDiscoverRaw),
 	}, nil
 }
 
@@ -5365,6 +5386,129 @@ func (s *Store) UpdatePolaroidAICaption(familyID, childID, polaroidID, caption s
 			"UPDATE polaroids SET ai_caption = ? WHERE id = ? AND family_id = ? AND child_id = ?",
 			clean, polaroidID, familyID, childID,
 		)
+		return err
+	})
+}
+
+var DefaultDiscoverModules = []string{"focus", "adventure", "dex", "rope_jump"}
+
+func isValidDiscoverModule(id string) bool {
+	switch id {
+	case "focus", "adventure", "dex", "rope_jump":
+		return true
+	default:
+		return false
+	}
+}
+
+func NormalizeDiscoverModules(raw []string) []string {
+	out := make([]string, 0, len(DefaultDiscoverModules))
+	seen := make(map[string]bool)
+	for _, m := range raw {
+		clean := strings.TrimSpace(strings.ToLower(m))
+		if isValidDiscoverModule(clean) && !seen[clean] {
+			seen[clean] = true
+			out = append(out, clean)
+		}
+	}
+	return out
+}
+
+func parseDiscoverModulesJSON(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return append([]string(nil), DefaultDiscoverModules...)
+	}
+	var list []string
+	if err := json.Unmarshal([]byte(trimmed), &list); err != nil {
+		return append([]string(nil), DefaultDiscoverModules...)
+	}
+	return NormalizeDiscoverModules(list)
+}
+
+func encodeDiscoverModulesJSON(mods []string) string {
+	norm := NormalizeDiscoverModules(mods)
+	b, err := json.Marshal(norm)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+type PetChatTurn struct {
+	ID        string `json:"id"`
+	Role      string `json:"role"`
+	Content   string `json:"content"`
+	CreatedAt int64  `json:"created_at"`
+}
+
+func (s *Store) ListRecentPetChatTurns(familyID, childID string, limit int) []PetChatTurn {
+	if limit <= 0 || limit > 40 {
+		limit = 12
+	}
+	var desc []PetChatTurn
+	_ = s.db.WithLock(func(tx *Tx) error {
+		return tx.Query(
+			`SELECT id, role, content, created_at FROM pet_chat_history
+			 WHERE family_id = ? AND child_id = ? ORDER BY created_at DESC LIMIT ?`,
+			func(r SQLiteRow) error {
+				desc = append(desc, PetChatTurn{
+					ID:        r.String(0),
+					Role:      r.String(1),
+					Content:   r.String(2),
+					CreatedAt: r.Int64(3),
+				})
+				return nil
+			},
+			familyID, childID, limit,
+		)
+	})
+	for i, j := 0, len(desc)-1; i < j; i, j = i+1, j-1 {
+		desc[i], desc[j] = desc[j], desc[i]
+	}
+	if desc == nil {
+		return []PetChatTurn{}
+	}
+	return desc
+}
+
+func (s *Store) AppendPetChatTurn(familyID, childID, userMsg, assistantReply string) error {
+	u := truncateRunes(strings.TrimSpace(userMsg), 300)
+	a := truncateRunes(strings.TrimSpace(assistantReply), 300)
+	if u == "" && a == "" {
+		return nil
+	}
+	now := nowMs()
+	return s.db.WithTx(func(tx *Tx) error {
+		if u != "" {
+			if _, err := tx.Exec(
+				`INSERT INTO pet_chat_history (id, family_id, child_id, role, content, created_at) VALUES (?, ?, ?, 'user', ?, ?)`,
+				GenID("pch_"), familyID, childID, u, now,
+			); err != nil {
+				return err
+			}
+		}
+		if a != "" {
+			if _, err := tx.Exec(
+				`INSERT INTO pet_chat_history (id, family_id, child_id, role, content, created_at) VALUES (?, ?, ?, 'assistant', ?, ?)`,
+				GenID("pch_"), familyID, childID, a, now+1,
+			); err != nil {
+				return err
+			}
+		}
+		_, _ = tx.Exec(
+			`DELETE FROM pet_chat_history WHERE child_id = ? AND id NOT IN (
+				SELECT id FROM pet_chat_history WHERE child_id = ? ORDER BY created_at DESC LIMIT 30
+			)`,
+			childID, childID,
+		)
+		return nil
+	})
+}
+
+func (s *Store) ClearPetChatHistory(familyID, childID string) error {
+	return s.db.WithTx(func(tx *Tx) error {
+		_, err := tx.Exec("DELETE FROM pet_chat_history WHERE family_id = ? AND child_id = ?", familyID, childID)
 		return err
 	})
 }

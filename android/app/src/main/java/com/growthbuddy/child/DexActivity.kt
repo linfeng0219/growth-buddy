@@ -706,7 +706,7 @@ class DexActivity : AppCompatActivity() {
                     setResult(RESULT_OK)
                     loadState()
                     if (!sound.isMuted()) {
-                        sound.speak(cap)
+                        sound.speakDynamic(cap)
                     }
                 } else {
                     Toast.makeText(this, res.error ?: "生成配文失败", Toast.LENGTH_SHORT).show()
@@ -716,7 +716,7 @@ class DexActivity : AppCompatActivity() {
         btnSpeakCap.setOnClickListener {
             val txt = tvDiary.text.toString().removePrefix("✨ 成长日记：").trim()
             if (txt.isNotEmpty() && !sound.isMuted()) {
-                sound.speak(txt)
+                sound.speakDynamic(txt)
             }
         }
         actionRow.addView(btnGenCap)

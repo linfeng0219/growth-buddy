@@ -633,56 +633,6 @@
 
                     </LinearLayout>
 
-                    <!-- 舞台卡片下方：冒险闯关 & 图鉴与合影（非任务类的宠窝扩展入口） -->
-                    <LinearLayout
-                        android:id="@+id/petActionRow"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/btnToggleBattle"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_weight="1"
-                            android:backgroundTint="#FAF5FF"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minWidth="0dp"
-                            android:minHeight="0dp"
-                            android:paddingHorizontal="8dp"
-                            android:paddingVertical="0dp"
-                            android:singleLine="true"
-                            android:text="⚔️ 冒险闯关"
-                            android:textColor="#6D28D9"
-                            android:textSize="13sp"
-                            app:cornerRadius="20dp"
-                            app:strokeColor="#D8B4FE" />
-
-                        <Button
-                            android:id="@+id/btnOpenDex"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
-                            android:layout_height="40dp"
-                            android:layout_marginStart="8dp"
-                            android:layout_weight="1"
-                            android:backgroundTint="#FFFDF9"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:minWidth="0dp"
-                            android:minHeight="0dp"
-                            android:paddingHorizontal="8dp"
-                            android:paddingVertical="0dp"
-                            android:singleLine="true"
-                            android:text="📖 图鉴与合影"
-                            android:textColor="#2F6B4F"
-                            android:textSize="13sp"
-                            app:cornerRadius="20dp"
-                            app:strokeColor="#D5CCBD" />
-                    </LinearLayout>
                     </LinearLayout>
 
                     <!-- 今日专属任务卡片 -->
@@ -711,7 +661,7 @@
                                 android:textStyle="bold" />
 
                             <Button
-                                android:id="@+id/btnFreeFocus"
+                                android:id="@+id/btnCheckinHistory"
                                 style="@style/Widget.Material3.Button.OutlinedButton"
                                 android:layout_width="wrap_content"
                                 android:layout_height="32dp"
@@ -724,7 +674,7 @@
                                 android:paddingHorizontal="10dp"
                                 android:paddingVertical="0dp"
                                 android:singleLine="true"
-                                android:text="⏱️ 自由专注"
+                                android:text="📋 打卡记录"
                                 android:textColor="#2F6B4F"
                                 android:textSize="12sp"
                                 app:cornerRadius="16dp"
@@ -777,7 +727,68 @@
         </ScrollView>
         </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
-        <!-- 底部双 Tab 主导航：🐾 小屋 / 💬 消息 -->
+        <!-- 🧭 发现页（自由专注 / 冒险闯关 / 图鉴与合影 / 跳绳挑战，支持家长端配置显示） -->
+        <ScrollView
+            android:id="@+id/discoverScroll"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/discoverSection"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="🧭 发现更多成长玩法"
+                        android:textColor="#2B2620"
+                        android:textSize="18sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvDiscoverHint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="选择下方模块即可进入练习与趣味挑战（显示模块可在家长端设置）"
+                        android:textColor="#7D7263"
+                        android:textSize="12.5sp" />
+
+                    <LinearLayout
+                        android:id="@+id/discoverCardsContainer"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:orientation="vertical" />
+
+                    <TextView
+                        android:id="@+id/tvDiscoverEmpty"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center"
+                        android:padding="24dp"
+                        android:text="家长暂未开启发现页功能模块哦，可以先在「🐾 小屋」完成今日任务~"
+                        android:textColor="#8A7E6E"
+                        android:textSize="13.5sp"
+                        android:visibility="gone" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- 底部三 Tab 主导航：🐾 小屋 / 💬 消息 / 🧭 发现 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="56dp"
@@ -810,6 +821,23 @@
                 android:layout_weight="1"
                 android:text="💬 消息"
                 android:textColor="#2F6B4F"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="1dp"
+                android:layout_height="28dp"
+                android:layout_gravity="center_vertical"
+                android:background="#EAE2D3" />
+
+            <Button
+                android:id="@+id/tabDiscover"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:text="🧭 发现"
+                android:textColor="#7D7263"
                 android:textSize="15sp"
                 android:textStyle="bold" />
         </LinearLayout>

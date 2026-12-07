@@ -42,6 +42,8 @@ class NativeSoundEngine(context: Context) {
 
     private var tts: TextToSpeech? = null
     @Volatile private var ttsReady: Boolean = false
+    @Volatile private var ttsSupported: Boolean = false
+    @Volatile private var pendingTtsText: String? = null
     private var voicePlayer: MediaPlayer? = null
 
     init {
@@ -64,17 +66,23 @@ class NativeSoundEngine(context: Context) {
                     res = tts?.setLanguage(Locale.CHINESE) ?: TextToSpeech.LANG_NOT_SUPPORTED
                 }
                 if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    tts?.setLanguage(Locale.getDefault())
+                    res = tts?.setLanguage(Locale.getDefault()) ?: TextToSpeech.LANG_NOT_SUPPORTED
                 }
+                ttsSupported = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
                 ttsReady = true
                 tts?.setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
-                tts?.setPitch(1.16f)
-                tts?.setSpeechRate(1.18f)
+                tts?.setPitch(1.12f)
+                tts?.setSpeechRate(1.14f)
+                val pending = pendingTtsText
+                pendingTtsText = null
+                if (!muted && !pending.isNullOrBlank()) {
+                    speakTtsNow(pending, flush = true)
+                }
             }
         }
     }
@@ -82,12 +90,15 @@ class NativeSoundEngine(context: Context) {
     fun setMuted(isMuted: Boolean) {
         muted = isMuted
         if (isMuted) {
+            pendingTtsText = null
             tts?.stop()
             stopVoicePlayer()
         }
     }
 
     fun isMuted(): Boolean = muted
+
+    fun isTtsAvailable(): Boolean = ttsReady && ttsSupported
 
     fun playJumpTick() = playId(sfxJumpTick, 1.0f)
     fun playCountdown() = playId(sfxCountdown, 1.0f)
@@ -98,20 +109,68 @@ class NativeSoundEngine(context: Context) {
     fun playVictoryFanfare() = playId(if (sfxVictoryFanfare != 0) sfxVictoryFanfare else sfxWin, 1.0f)
     fun playError() = playId(sfxError, 0.90f)
 
-    fun speak(text: String, flush: Boolean = true): Boolean {
+    /** 专门朗读 AI 动态回复/评语/讲解等非固定文本，绝不走内置点击音效/预录 MP3 匹配 */
+    fun speakDynamic(text: String, flush: Boolean = true): Boolean =
+        speak(text, flush = flush, allowPreset = false)
+
+    fun speak(text: String, flush: Boolean = true, allowPreset: Boolean = true): Boolean {
         if (muted || text.isBlank()) return false
-        val builtIn = resolveBuiltInVoice(text)
-        if (builtIn != null && playBuiltInVoice(builtIn)) {
+        if (allowPreset) {
+            val builtIn = resolveBuiltInVoice(text)
+            if (builtIn != null && playBuiltInVoice(builtIn)) {
+                return true
+            }
+        }
+        val clean = sanitizeTextForTts(text)
+        if (clean.isBlank()) return false
+        if (flush) {
+            stopVoicePlayer()
+        }
+        if (!ttsReady) {
+            // 冷启动 TTS 初始化中：暂存最新一句，初始化就绪后立刻自动播报
+            pendingTtsText = clean
             return true
         }
-        if (!ttsReady) return false
+        if (!ttsSupported) return false
+        return speakTtsNow(clean, flush)
+    }
+
+    private fun speakTtsNow(cleanText: String, flush: Boolean): Boolean {
+        if (flush) {
+            stopVoicePlayer()
+            tts?.stop()
+        }
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
         }
         val mode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-        val res = tts?.speak(text, mode, params, "gb_${SystemClock.elapsedRealtime()}")
+        val res = tts?.speak(cleanText, mode, params, "gb_${SystemClock.elapsedRealtime()}")
         return res == TextToSpeech.SUCCESS
+    }
+
+    private fun sanitizeTextForTts(raw: String): String {
+        val sb = StringBuilder()
+        var i = 0
+        while (i < raw.length) {
+            val cp = raw.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            val keep = (cp in 0x4E00..0x9FFF) ||
+                (cp in 0x3400..0x4DBF) ||
+                (cp in 'a'.code..'z'.code) ||
+                (cp in 'A'.code..'Z'.code) ||
+                (cp in '0'.code..'9'.code) ||
+                cp == ' '.code || cp == '\n'.code ||
+                cp == '，'.code || cp == '。'.code || cp == '！'.code || cp == '？'.code ||
+                cp == '、'.code || cp == '：'.code || cp == '；'.code || cp == '~'.code ||
+                cp == ','.code || cp == '.'.code || cp == '!'.code || cp == '?'.code ||
+                cp == ':'.code || cp == '-'.code || cp == '%'.code || cp == '/'.code
+            if (keep) {
+                sb.appendCodePoint(cp)
+            }
+            i += charCount
+        }
+        return sb.toString().replace(Regex("\\s+"), " ").trim()
     }
 
     private fun resolveBuiltInVoice(text: String): String? {
@@ -123,25 +182,26 @@ class NativeSoundEngine(context: Context) {
                 return "num_${n}.mp3"
             }
         }
+        // 仅精确/开头匹配已知系统固定提示语，避免 AI 对话中的普通词汇（如“元气满满”）误触点击音效语音
         return when {
-            t.contains("摸头好舒服") -> "pat_0.mp3"
-            t.contains("元气满满") -> "pat_1.mp3"
-            t.contains("一直陪着你") -> "pat_2.mp3"
-            t.contains("喂我吃零食") -> "pat_3.mp3"
-            t.contains("下一阶进化") -> "pat_4.mp3"
-            t.contains("慢慢破壳") -> "lv_0.mp3"
-            t.contains("世界好暖和") -> "lv_1.mp3"
-            t.contains("长出小耳朵") -> "lv_2.mp3"
-            t.contains("带一位出来陪我玩") -> "lv_3.mp3"
-            t.contains("神秘蛋也解锁") -> "lv_4.mp3"
-            t.contains("守护兽达成") -> "lv_5.mp3"
-            t.contains("没见到你了") -> "sleep.mp3"
-            t.contains("有点虚弱了") -> "weak.mp3"
-            t.contains("我生病了") -> "sick.mp3"
-            t.contains("开始专注") -> "focus_start.mp3"
-            t.contains("专注挑战完成") || t.contains("分钟专注") -> "focus_win.mp3"
-            t.contains("拖延怪被击败") -> "adv_win.mp3"
-            t.contains("进化成") -> "evolve.mp3"
+            t == "嘿嘿，摸头好舒服呀！" -> "pat_0.mp3"
+            t == "今天也要元气满满哦~" -> "pat_1.mp3"
+            t == "你真棒，我会一直陪着你的！" -> "pat_2.mp3"
+            t == "完成任务就能喂我吃零食啦！" -> "pat_3.mp3"
+            t == "一起加油向下一阶进化吧！" -> "pat_4.mp3"
+            t == GrowthMeta.LEVELS[0].talk -> "lv_0.mp3"
+            t == GrowthMeta.LEVELS[1].talk -> "lv_1.mp3"
+            t == GrowthMeta.LEVELS[2].talk -> "lv_2.mp3"
+            t == GrowthMeta.LEVELS[3].talk -> "lv_3.mp3"
+            t == GrowthMeta.LEVELS[4].talk -> "lv_4.mp3"
+            t == GrowthMeta.LEVELS[5].talk -> "lv_5.mp3"
+            t.startsWith("呼呼……") && t.contains("没见到你了") -> "sleep.mp3"
+            t.endsWith("就能恢复活力！") && t.contains("有点虚弱了") -> "weak.mp3"
+            t.endsWith("就能康复！") && t.contains("生病了") -> "sick.mp3"
+            t == "开始专注，加油" -> "focus_start.mp3"
+            t == "太棒了，专注挑战完成！" -> "focus_win.mp3"
+            t == "太棒了，拖延怪被击败啦！" -> "adv_win.mp3"
+            t.startsWith("太棒了，") && t.contains("进化成") -> "evolve.mp3"
             t.contains("领养了新伙伴") -> "adopt.mp3"
             t == "开始" -> "rope_start.mp3"
             t.contains("已达标") -> "rope_pass.mp3"
@@ -154,12 +214,14 @@ class NativeSoundEngine(context: Context) {
 
     private fun playBuiltInVoice(assetName: String): Boolean {
         return try {
+            pendingTtsText = null
+            tts?.stop()
             stopVoicePlayer()
             val afd = appContext.assets.openFd("voices/$assetName")
             val mp = MediaPlayer().apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )

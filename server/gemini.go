@@ -218,6 +218,19 @@ func (c *GeminiClient) callOpenAIChat(
 	maxTokens int,
 	temperature float64,
 ) (string, int64, error) {
+	return c.callOpenAIChatWithHistory(ctx, cfg, systemPrompt, nil, promptText, photoDataURL, maxTokens, temperature)
+}
+
+func (c *GeminiClient) callOpenAIChatWithHistory(
+	ctx context.Context,
+	cfg AISettings,
+	systemPrompt string,
+	history []openAIChatMessage,
+	promptText string,
+	photoDataURL string,
+	maxTokens int,
+	temperature float64,
+) (string, int64, error) {
 	model := strings.TrimSpace(cfg.Model)
 	if model == "" {
 		return "", 0, errors.New("请先填写或选择模型 ID")
@@ -227,9 +240,14 @@ func (c *GeminiClient) callOpenAIChat(
 		return "", 0, errors.New("请先配置接口 Base URL")
 	}
 
-	msgs := make([]openAIChatMessage, 0, 2)
+	msgs := make([]openAIChatMessage, 0, 2+len(history))
 	if sys := buildCombinedSystemPrompt(systemPrompt, cfg.SystemPrompt); sys != "" {
 		msgs = append(msgs, openAIChatMessage{Role: "system", Content: sys})
+	}
+	for _, h := range history {
+		if strings.TrimSpace(h.Role) != "" && h.Content != nil {
+			msgs = append(msgs, h)
+		}
 	}
 	var userContent any = promptText
 	if strings.TrimSpace(photoDataURL) != "" {
@@ -725,6 +743,22 @@ func (c *GeminiClient) GeneratePetReply(
 	health string,
 	userPrompt string,
 ) (string, error) {
+	return c.GeneratePetReplyWithHistory(ctx, cfg, childName, petName, speciesName, levelName, todayDone, totalTasks, health, nil, userPrompt)
+}
+
+func (c *GeminiClient) GeneratePetReplyWithHistory(
+	ctx context.Context,
+	cfg AISettings,
+	childName string,
+	petName string,
+	speciesName string,
+	levelName string,
+	todayDone int,
+	totalTasks int,
+	health string,
+	history []PetChatTurn,
+	userPrompt string,
+) (string, error) {
 	if childName == "" {
 		childName = "小主人"
 	}
@@ -734,6 +768,8 @@ func (c *GeminiClient) GeneratePetReply(
 	healthText := "活力满满"
 	if health == "sick" {
 		healthText = "有点虚弱感冒，需要多打卡补充元气"
+	} else if health == "weak" {
+		healthText = "有点虚弱累啦，期待小主人完成任务帮它加油"
 	} else if health == "hungry" {
 		healthText = "肚子饿啦，期待小主人完成任务喂饱它"
 	}
@@ -741,21 +777,56 @@ func (c *GeminiClient) GeneratePetReply(
 	if ask == "" {
 		ask = "和主人打个招呼并鼓励一下今天的小目标"
 	}
-	prompt := fmt.Sprintf(`你是电子萌宠「%s」（品种：%s，成长阶段：%s，当前状态：%s）。
+	sysPrompt := fmt.Sprintf(`你是一只住在「成长小伙伴」里的小宠物「%s」（品种：%s，成长阶段：%s，当前状态：%s）。
 你的小主人叫 %s，今天已完成 %d / %d 项成长任务。
-小主人现在对你说/点击互动：%s
+性格软萌、忠诚、有记性。若小主人是在接着刚才的对话继续追问或接茬，请自然延续上下文回答；每次用宠物第一人称回复 1~3 句话（30~80字，亲切自然，可带1个可爱Emoji，不要讲大道理，不要使用Markdown）。`,
+		petName, speciesName, levelName, healthText, childName, todayDone, totalTasks)
 
-请完全用宠物第一人称直接回复 1~2 句话（25~60字，可爱、暖心、有活力，可以带1个可爱Emoji，不要讲大道理，不要使用Markdown）。`,
-		petName, speciesName, levelName, healthText, childName, todayDone, totalTasks, ask)
+	if !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
+		return "", ErrAINotConfigured
+	}
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 55*time.Second)
+		defer cancel()
+	}
 
-	reply, _, err := c.complete(
-		ctx,
-		cfg,
-		"你是一只住在「成长小伙伴」里的小宠物，性格软萌、忠诚、擅长用简短活泼的儿童语言陪伴和鼓励小主人。",
-		prompt,
-		"",
-		150,
-	)
+	if cfg.Protocol == "openai" {
+		histMsgs := make([]openAIChatMessage, 0, len(history))
+		for _, turn := range history {
+			role := "user"
+			if turn.Role == "assistant" {
+				role = "assistant"
+			}
+			if txt := strings.TrimSpace(turn.Content); txt != "" {
+				histMsgs = append(histMsgs, openAIChatMessage{Role: role, Content: txt})
+			}
+		}
+		reply, _, err := c.callOpenAIChatWithHistory(ctx, cfg, sysPrompt, histMsgs, ask, "", 180, 0.8)
+		return reply, err
+	}
+
+	var promptBuf strings.Builder
+	if len(history) > 0 {
+		promptBuf.WriteString("以下是你们刚才的近期对话记录（请自然衔接上下文）：\n")
+		for _, turn := range history {
+			who := childName
+			if turn.Role == "assistant" {
+				who = petName
+			}
+			if txt := strings.TrimSpace(turn.Content); txt != "" {
+				promptBuf.WriteString(who)
+				promptBuf.WriteString("：")
+				promptBuf.WriteString(txt)
+				promptBuf.WriteByte('\n')
+			}
+		}
+		promptBuf.WriteByte('\n')
+	}
+	promptBuf.WriteString("小主人现在对你说：")
+	promptBuf.WriteString(ask)
+
+	reply, _, err := c.createInteraction(ctx, cfg, sysPrompt, promptBuf.String(), 180)
 	return reply, err
 }
 

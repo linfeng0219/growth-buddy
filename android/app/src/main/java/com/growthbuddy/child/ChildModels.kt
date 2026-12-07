@@ -27,6 +27,7 @@ data class ChildInfo(
     val healTarget: Int = 0,
     val age: Int = 7,
     val quizDifficulty: String = "normal",
+    val discoverModules: List<String> = GrowthMeta.DEFAULT_DISCOVER_MODULES,
     val unreadLetters: Int = 0,
     val unreadChat: Int = 0,
     val pendingFriendRequests: Int = 0,
@@ -115,6 +116,7 @@ data class ChildState(
 )
 
 object GrowthMeta {
+    val DEFAULT_DISCOVER_MODULES = listOf("focus", "adventure", "dex", "rope_jump")
     val LEVELS = listOf(
         LevelSpec(0, "一颗蛋", "抱抱我，完成一件小事我就会慢慢破壳哦。"),
         LevelSpec(10, "破壳啦", "哇，外面的世界好暖和！快带我去看看吧。"),
@@ -343,6 +345,21 @@ object GrowthMeta {
                 healTarget = activePet?.healTarget ?: childObj.optInt("heal_target", 0),
                 age = childObj.optInt("age", 7).coerceIn(3, 14),
                 quizDifficulty = childObj.optString("quiz_difficulty", "normal").ifBlank { "normal" },
+                discoverModules = run {
+                    if (childObj.has("discover_modules") && !childObj.isNull("discover_modules")) {
+                        val arr = childObj.optJSONArray("discover_modules")
+                        val list = mutableListOf<String>()
+                        if (arr != null) {
+                            for (i in 0 until arr.length()) {
+                                val mod = arr.optString(i, "").trim().lowercase()
+                                if (mod.isNotEmpty() && !list.contains(mod)) list.add(mod)
+                            }
+                        }
+                        list
+                    } else {
+                        DEFAULT_DISCOVER_MODULES
+                    }
+                },
                 unreadLetters = childObj.optInt("unread_letters", 0),
                 unreadChat = childObj.optInt("unread_chat", 0),
                 pendingFriendRequests = childObj.optInt("pending_friend_requests", 0),

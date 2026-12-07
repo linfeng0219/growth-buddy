@@ -132,7 +132,7 @@ class AdventureActivity : AppCompatActivity() {
         binding.btnQuizExplainSpeak.setOnClickListener {
             val txt = binding.tvQuizExplainBody.text.toString().trim()
             if (txt.isNotEmpty() && !sound.isMuted()) {
-                sound.speak(txt)
+                sound.speakDynamic(txt)
             }
         }
 
@@ -553,7 +553,7 @@ class AdventureActivity : AppCompatActivity() {
             binding.tvQuizExplainTitle.text = if (isAi) "💡 AI 小老师温柔讲解" else "💡 解题小贴士"
             binding.tvQuizExplainBody.text = finalExplain
             if (!sound.isMuted()) {
-                sound.speak(finalExplain)
+                sound.speakDynamic(finalExplain)
             }
         }
     }

@@ -8,12 +8,16 @@ import android.os.CountDownTimer
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -97,6 +101,8 @@ class FocusActivity : AppCompatActivity() {
             binding.btnDur10.setOnClickListener { selectDuration(10) }
             binding.btnDur15.setOnClickListener { selectDuration(15) }
             binding.btnDur25.setOnClickListener { selectDuration(25) }
+            binding.btnDurCustom.setOnClickListener { showCustomDurationDialog() }
+            refreshDurationChips()
         }
         if (timerMode == "countup") {
             binding.pbFocusProgress.visibility = View.GONE
@@ -183,11 +189,90 @@ class FocusActivity : AppCompatActivity() {
 
     private fun selectDuration(minutes: Int) {
         if (isRunning || isFinished) return
-        selectedMinutes = minutes
-        totalMillis = minutes * 60_000L
+        selectedMinutes = minutes.coerceIn(1, 120)
+        totalMillis = selectedMinutes * 60_000L
         remainingMillis = totalMillis
         sound.playPat()
+        refreshDurationChips()
         updateTimerUi()
+    }
+
+    private fun refreshDurationChips() {
+        val activeBg = android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#E3F2E8"))
+        val idleBg = android.content.res.ColorStateList.valueOf(android.graphics.Color.TRANSPARENT)
+        val presets = mapOf(
+            10 to binding.btnDur10,
+            15 to binding.btnDur15,
+            25 to binding.btnDur25
+        )
+        presets.forEach { (m, btn) ->
+            val on = selectedMinutes == m
+            btn.backgroundTintList = if (on) activeBg else idleBg
+            btn.setTextColor(android.graphics.Color.parseColor(if (on) "#1B4D35" else "#2F6B4F"))
+        }
+        val isCustom = !presets.containsKey(selectedMinutes)
+        binding.btnDurCustom.text = if (isCustom) "⚙️ ${selectedMinutes}分钟" else "⚙️ 自定义"
+        binding.btnDurCustom.backgroundTintList = if (isCustom) {
+            android.content.res.ColorStateList.valueOf(android.graphics.Color.parseColor("#FFF4E5"))
+        } else idleBg
+        binding.btnDurCustom.setTextColor(android.graphics.Color.parseColor(if (isCustom) "#B8621B" else "#6B6052"))
+    }
+
+    private fun showCustomDurationDialog() {
+        if (isRunning || isFinished) return
+        val dp = { v: Int -> ResponsiveUi.dp(this, v) }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(6))
+        }
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            hint = "输入专注分钟数（1 ~ 120）"
+            setText(selectedMinutes.toString())
+            setSelection(text.length)
+        }
+        root.addView(input)
+
+        val quickRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        var dialogRef: AlertDialog? = null
+        listOf(5, 20, 30, 45).forEachIndexed { idx, mins ->
+            quickRow.addView(Button(this).apply {
+                text = "${mins}分"
+                textSize = 12f
+                isAllCaps = false
+                setPadding(dp(6), 0, dp(6), 0)
+                layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                    if (idx > 0) marginStart = dp(6)
+                }
+                setOnClickListener {
+                    selectDuration(mins)
+                    dialogRef?.dismiss()
+                }
+            })
+        }
+        root.addView(quickRow)
+
+        dialogRef = AlertDialog.Builder(this)
+            .setTitle("⏱️ 自定义专注时长")
+            .setView(root)
+            .setPositiveButton("确定") { _, _ ->
+                val v = input.text.toString().trim().toIntOrNull()
+                if (v == null || v !in 1..120) {
+                    Toast.makeText(this, "请输入 1~120 之间的分钟数", Toast.LENGTH_SHORT).show()
+                } else {
+                    selectDuration(v)
+                }
+            }
+            .setNegativeButton("取消", null)
+            .create()
+        dialogRef.show()
     }
 
     private fun startFocus() {
