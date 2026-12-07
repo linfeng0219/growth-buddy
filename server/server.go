@@ -1099,6 +1099,57 @@ func (a *AppServer) handleChildAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if m == http.MethodGet && p == "/api/child/challenges" {
+		todayStr := sanitizeDate(r.URL.Query().Get("date"))
+		res, err := a.store.GetChildChallenges(auth.FamilyID, targetChildID, todayStr)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, res)
+		return
+	}
+
+	if m == http.MethodPost && p == "/api/child/challenges/claim" {
+		body, err := readJSONMap(r, 0)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		todayStr := sanitizeDate(mapStr(body, "date"))
+		chID := mapStr(body, "challengeId")
+		if chID == "" {
+			chID = mapStr(body, "challenge_id")
+		}
+		claimed, st, err := a.store.ClaimChildChallenge(auth.FamilyID, targetChildID, chID, todayStr)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"challenge": claimed, "state": st})
+		return
+	}
+
+	if m == http.MethodPost && p == "/api/child/badge/equip" {
+		body, err := readJSONMap(r, 0)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		todayStr := sanitizeDate(mapStr(body, "date"))
+		badgeID := mapStr(body, "badgeId")
+		if badgeID == "" {
+			badgeID = mapStr(body, "badge_id")
+		}
+		st, err := a.store.EquipChildBadge(auth.FamilyID, targetChildID, badgeID, todayStr)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"state": st})
+		return
+	}
+
 	if m == http.MethodPost && p == "/api/child/checkin" {
 		body, err := readJSONMap(r, 4*1024*1024)
 		if err != nil {
@@ -2532,6 +2583,109 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, map[string]any{"undone": undone})
 		return
+	}
+
+	if m == http.MethodGet && p == "/api/parent/challenges" {
+		todayStr := sanitizeDate(r.URL.Query().Get("date"))
+		list, err := a.store.ListFamilyChallenges(fid, todayStr)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"challenges": list})
+		return
+	}
+
+	if m == http.MethodPost && p == "/api/parent/challenges" {
+		body, err := readJSONMap(r, 0)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		var targetIDs []string
+		if rawList, ok := body["target_child_ids"].([]any); ok {
+			for _, v := range rawList {
+				if s, ok := v.(string); ok {
+					targetIDs = append(targetIDs, s)
+				}
+			}
+		}
+		created, err := a.store.CreateCheckinChallenge(fid, CreateChallengeInput{
+			TaskID:         mapStr(body, "task_id"),
+			Title:          mapStr(body, "title"),
+			TargetDays:     mapInt(body, "target_days", 7),
+			BadgeName:      mapStr(body, "badge_name"),
+			BadgeEmoji:     mapStr(body, "badge_emoji"),
+			BonusXP:        mapInt(body, "bonus_xp", 0),
+			BonusCoupons:   mapInt(body, "bonus_coupons", 0),
+			Scope:          mapStr(body, "scope"),
+			TargetChildIDs: targetIDs,
+		})
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 201, created)
+		return
+	}
+
+	if m == http.MethodPost && p == "/api/parent/challenges/suggest-badge" {
+		body, err := readJSONMap(r, 0)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		taskLabel := strings.TrimSpace(mapStr(body, "task_label"))
+		taskType := strings.TrimSpace(mapStr(body, "task_type"))
+		targetDays := mapInt(body, "target_days", 7)
+		if a.gemini != nil && a.store.IsGeminiReady() {
+			if cfg, cfgErr := a.store.GetAISettings(); cfgErr == nil && cfg.Enabled && strings.TrimSpace(cfg.APIKey) != "" {
+				ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+				sugs, aiUsed := a.gemini.SuggestChallengeBadges(ctx, cfg, taskLabel, targetDays, taskType)
+				cancel()
+				writeJSON(w, 200, map[string]any{"suggestions": sugs, "ai_generated": aiUsed})
+				return
+			}
+		}
+		sugs := SuggestBadgesFallback(taskLabel, targetDays, taskType)
+		writeJSON(w, 200, map[string]any{"suggestions": sugs, "ai_generated": false})
+		return
+	}
+
+	if strings.HasPrefix(p, "/api/parent/challenges/") {
+		chID := strings.TrimPrefix(p, "/api/parent/challenges/")
+		if chID != "" && !strings.Contains(chID, "/") {
+			if m == http.MethodPatch {
+				body, err := readJSONMap(r, 0)
+				if err != nil {
+					writeJSON(w, 400, map[string]string{"error": err.Error()})
+					return
+				}
+				enabled := mapBool(body, "enabled")
+				if err := a.store.UpdateCheckinChallengeEnabled(fid, chID, enabled); err != nil {
+					status := 400
+					if errors.Is(err, ErrNotFound) {
+						status = 404
+					}
+					writeJSON(w, status, map[string]string{"error": err.Error()})
+					return
+				}
+				writeJSON(w, 200, map[string]any{"ok": true, "enabled": enabled})
+				return
+			}
+			if m == http.MethodDelete {
+				if err := a.store.DeleteCheckinChallenge(fid, chID); err != nil {
+					status := 400
+					if errors.Is(err, ErrNotFound) {
+						status = 404
+					}
+					writeJSON(w, status, map[string]string{"error": err.Error()})
+					return
+				}
+				writeJSON(w, 200, map[string]any{"ok": true})
+				return
+			}
+		}
 	}
 
 	if m == http.MethodPost && p == "/api/parent/species" {

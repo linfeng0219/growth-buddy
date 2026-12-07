@@ -1336,3 +1336,138 @@ func TestTimetableAndDiscoverModule(t *testing.T) {
 		t.Fatalf("unexpected timetable entries order/content: %+v", entries)
 	}
 }
+
+func TestCheckinChallengesStreakBadgesAndAIRecommend(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+
+	st, reg := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName": "徽章之家", "displayName": "爸爸", "username": "ch_dad", "password": "pass1234",
+		"childName": "可乐", "childUsername": "ch_kid", "childPassword": "pass1234",
+	})
+	if st != 201 {
+		t.Fatalf("register failed: %d %+v", st, reg)
+	}
+	dadTok := reg["token"].(string)
+
+	st, kLogin := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{"username": "ch_kid", "password": "pass1234"})
+	if st != 200 {
+		t.Fatalf("kid login failed: %d", st)
+	}
+	kidTok := kLogin["token"].(string)
+
+	// 1. 家长创建阅读任务并请求 AI/本地推荐徽章名
+	st, taskRes := doJSON(t, ts, "POST", "/api/parent/tasks", dadTok, map[string]any{
+		"emoji": "📖", "label": "睡前阅读15分钟", "pts": 3, "scope": "all",
+	})
+	if st != 201 {
+		t.Fatalf("create task failed: %d %+v", st, taskRes)
+	}
+	readTaskID := taskRes["id"].(string)
+
+	st, sugRes := doJSON(t, ts, "POST", "/api/parent/challenges/suggest-badge", dadTok, map[string]any{
+		"task_label": "睡前阅读15分钟", "task_type": "normal", "target_days": 3,
+	})
+	if st != 200 || len(sugRes["suggestions"].([]any)) < 3 {
+		t.Fatalf("suggest badge failed: %d %+v", st, sugRes)
+	}
+	firstSug := sugRes["suggestions"].([]any)[0].(map[string]any)
+
+	// 2. 家长发布 3 天连续打卡挑战（带 +8 XP 和 +1 蛋券额外奖励）
+	st, chRes := doJSON(t, ts, "POST", "/api/parent/challenges", dadTok, map[string]any{
+		"task_id":       readTaskID,
+		"target_days":   3,
+		"badge_name":    firstSug["badge_name"],
+		"badge_emoji":   firstSug["badge_emoji"],
+		"bonus_xp":      8,
+		"bonus_coupons": 1,
+		"scope":         "all",
+	})
+	if st != 201 {
+		t.Fatalf("create challenge failed: %d %+v", st, chRes)
+	}
+	chID := chRes["id"].(string)
+
+	// 3. 第 1 天先打卡再领取挑战 -> 当天立即算第 1 天
+	d1 := "2026-12-01"
+	d2 := "2026-12-02"
+	d4 := "2026-12-04" // 故意跳过 12-03 测试断签归零
+	d5 := "2026-12-05"
+	d6 := "2026-12-06"
+
+	st, _ = doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{"taskId": readTaskID, "date": d1})
+	if st != 200 {
+		t.Fatalf("d1 checkin failed: %d", st)
+	}
+	st, claimRes := doJSON(t, ts, "POST", "/api/child/challenges/claim", kidTok, map[string]any{
+		"challengeId": chID, "date": d1,
+	})
+	if st != 200 {
+		t.Fatalf("claim failed: %d %+v", st, claimRes)
+	}
+	claimed := claimRes["challenge"].(map[string]any)
+	if int(claimed["current_streak"].(float64)) != 1 || claimed["today_checked"] != true {
+		t.Fatalf("expected streak=1 on claim day when already checked in, got %+v", claimed)
+	}
+
+	// 4. 第 2 天连续打卡 -> streak=2；随后撤销第 2 天打卡 -> 回退到 streak=1；再重打恢复 streak=2
+	st, _ = doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{"taskId": readTaskID, "date": d2})
+	if st != 200 {
+		t.Fatalf("d2 checkin failed: %d", st)
+	}
+	st, _ = doJSON(t, ts, "POST", "/api/child/undo", kidTok, map[string]any{"date": d2})
+	if st != 200 {
+		t.Fatalf("d2 undo failed: %d", st)
+	}
+	st, boardAfterUndo := doJSON(t, ts, "GET", "/api/child/challenges?date="+d2, kidTok, nil)
+	if st != 200 || int(boardAfterUndo["active"].([]any)[0].(map[string]any)["current_streak"].(float64)) != 1 {
+		t.Fatalf("expected streak reverted to 1 after undo, got %+v", boardAfterUndo)
+	}
+	st, _ = doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{"taskId": readTaskID, "date": d2})
+	if st != 200 {
+		t.Fatalf("d2 re-checkin failed: %d", st)
+	}
+
+	// 5. 跳过 12-03，到 12-04 打卡 -> 断签归零后重计为 1
+	st, _ = doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{"taskId": readTaskID, "date": d4})
+	if st != 200 {
+		t.Fatalf("d4 checkin failed: %d", st)
+	}
+	st, boardD4 := doJSON(t, ts, "GET", "/api/child/challenges?date="+d4, kidTok, nil)
+	if st != 200 || int(boardD4["active"].([]any)[0].(map[string]any)["current_streak"].(float64)) != 1 {
+		t.Fatalf("expected streak reset to 1 after gap day, got %+v", boardD4)
+	}
+
+	// 6. 12-05 (第 2 天) -> 12-06 (第 3 天达标解锁徽章 + 奖励 +8 XP 与 +1 蛋券，并自动佩戴到小屋)
+	st, _ = doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{"taskId": readTaskID, "date": d5})
+	if st != 200 {
+		t.Fatalf("d5 checkin failed: %d", st)
+	}
+	st, ck6 := doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{"taskId": readTaskID, "date": d6})
+	if st != 200 {
+		t.Fatalf("d6 checkin failed: %d", st)
+	}
+	unlocked := ck6["unlocked_challenges"].([]any)
+	if len(unlocked) != 1 {
+		t.Fatalf("expected 1 unlocked challenge on day 3, got %+v", ck6)
+	}
+	st6Child := ck6["state"].(map[string]any)["child"].(map[string]any)
+	// 5 checkins * 3 pts + 8 bonus_xp = 23 XP; 1 coupon
+	if int(st6Child["xp"].(float64)) != 23 || int(st6Child["coupons"].(float64)) != 1 || int(st6Child["badge_count"].(float64)) != 1 {
+		t.Fatalf("expected xp=23 coupons=1 badge_count=1, got %+v", st6Child)
+	}
+	eqBadge, ok := st6Child["equipped_badge"].(map[string]any)
+	if !ok || eqBadge["badge_name"] != firstSug["badge_name"] {
+		t.Fatalf("expected first won badge auto-equipped, got %+v", st6Child["equipped_badge"])
+	}
+	ccID := eqBadge["id"].(string)
+
+	// 7. 儿童端支持卸下并重新佩戴徽章
+	st, unequipRes := doJSON(t, ts, "POST", "/api/child/badge/equip", kidTok, map[string]any{"badgeId": "", "date": d6})
+	if st != 200 || unequipRes["state"].(map[string]any)["child"].(map[string]any)["equipped_badge"] != nil {
+		t.Fatalf("expected badge unequipped, got %d %+v", st, unequipRes)
+	}
+	st, reequipRes := doJSON(t, ts, "POST", "/api/child/badge/equip", kidTok, map[string]any{"badgeId": ccID, "date": d6})
+	if st != 200 || reequipRes["state"].(map[string]any)["child"].(map[string]any)["equipped_badge"] == nil {
+		t.Fatalf("expected badge re-equipped, got %d %+v", st, reequipRes)
+	}
+}

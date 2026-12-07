@@ -127,6 +127,12 @@ class MainActivity : AppCompatActivity() {
         loadChildState()
     }
 
+    private val challengesLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { _ ->
+        loadChildState()
+    }
+
     private val msgAudioPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -939,6 +945,25 @@ class MainActivity : AppCompatActivity() {
             c.avatarUrl
         )
         binding.tvKidBanner.text = "${c.name}的小屋"
+        val eb = c.equippedBadge
+        if (eb != null) {
+            binding.tvEquippedBadge.visibility = View.VISIBLE
+            binding.tvEquippedBadge.text = "${eb.badgeEmoji} ${eb.badgeName}"
+            binding.tvEquippedBadge.background = GradientDrawable().apply {
+                cornerRadius = dp(99).toFloat()
+                setColor(0xFFFFF7EA.toInt())
+                setStroke(dp(1), 0xFFE8913A.toInt())
+            }
+            binding.tvEquippedBadge.setOnClickListener {
+                sound.playPat()
+                challengesLauncher.launch(
+                    Intent(this, ChallengesActivity::class.java).putExtra(ChallengesActivity.EXTRA_INITIAL_TAB, "badges")
+                )
+            }
+        } else {
+            binding.tvEquippedBadge.visibility = View.GONE
+            binding.tvEquippedBadge.setOnClickListener(null)
+        }
         binding.tvFamilySub.text = "${st.family.name} · 点击头像可更换 ✎"
         binding.btnMute.text = if (c.muted) "🔇" else "🔊"
 
@@ -1909,6 +1934,20 @@ class MainActivity : AppCompatActivity() {
                     sound.playPat()
                     startActivity(Intent(this, TimetableActivity::class.java))
                 }
+            ),
+            DiscoverModuleSpec(
+                id = "challenges",
+                icon = "🏅",
+                title = "打卡挑战",
+                subtitle = "主动接下连续打卡挑战，连签达标赢取专属荣誉徽章",
+                bgHex = 0xFFFFF7EA.toInt(),
+                strokeHex = 0xFFF3D5A5.toInt(),
+                accentHex = 0xFFB8621B.toInt(),
+                badge = if (st.child.badgeCount > 0) "🏆 已获 ${st.child.badgeCount} 枚" else "接挑战赢徽章",
+                onOpen = {
+                    sound.playPat()
+                    challengesLauncher.launch(Intent(this, ChallengesActivity::class.java))
+                }
             )
         )
 
@@ -2049,6 +2088,10 @@ class MainActivity : AppCompatActivity() {
                         uiHandler.postDelayed({ if (!isFinishing && !isDestroyed) loadChildState() }, 4500L)
                         uiHandler.postDelayed({ if (!isFinishing && !isDestroyed) loadChildState() }, 9500L)
                     }
+                    val unlockedList = ChallengeMeta.parseUnlockedList(res.json.optJSONArray("unlocked_challenges"))
+                    if (unlockedList.isNotEmpty()) {
+                        showUnlockedChallengesDialog(unlockedList)
+                    }
                 } else {
                     loadChildState()
                 }
@@ -2086,6 +2129,28 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, res.error ?: "上传照片失败", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private fun showUnlockedChallengesDialog(unlocked: List<UnlockedChallengeItem>) {
+        sound.playWin()
+        binding.petStageView.triggerCelebration()
+        val first = unlocked.first()
+        val msg = unlocked.joinToString("\n\n") { item ->
+            val rew = ChallengeMeta.rewardSummary(item.bonusXp, item.bonusCoupons)
+            val rewLine = if (rew.isNotEmpty()) "\n🎁 额外获得：$rew" else ""
+            "${item.badgeEmoji} 徽章「${item.badgeName}」\n坚持连续 ${item.targetDays} 天完成「${item.taskLabel}」！$rewLine"
+        }
+        sound.speak("恭喜你获得新徽章${first.badgeName}")
+        AlertDialog.Builder(this)
+            .setTitle("🏅 恭喜解锁新徽章！")
+            .setMessage(msg)
+            .setPositiveButton("✨ 去徽章墙看看") { _, _ ->
+                challengesLauncher.launch(
+                    Intent(this, ChallengesActivity::class.java).putExtra(ChallengesActivity.EXTRA_INITIAL_TAB, "badges")
+                )
+            }
+            .setNegativeButton("太棒啦！", null)
+            .show()
     }
 
     private fun performUndo() {

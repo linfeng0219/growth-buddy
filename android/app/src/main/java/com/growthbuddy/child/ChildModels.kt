@@ -9,6 +9,16 @@ data class AvatarPalette(val shirt: Int, val hair: Int, val skin: Int, val style
 
 data class FamilyInfo(val id: String, val name: String, val familyCode: String)
 
+data class EquippedBadge(
+    val id: String,
+    val challengeId: String,
+    val badgeName: String,
+    val badgeEmoji: String,
+    val targetDays: Int,
+    val taskLabel: String,
+    val completedDate: String = ""
+)
+
 data class ChildInfo(
     val id: String,
     val name: String,
@@ -33,7 +43,9 @@ data class ChildInfo(
     val unreadChat: Int = 0,
     val pendingFriendRequests: Int = 0,
     val adventureXpToday: Int = 0,
-    val adventureXpLimit: Int = 10
+    val adventureXpLimit: Int = 10,
+    val equippedBadge: EquippedBadge? = null,
+    val badgeCount: Int = 0
 )
 
 data class ChildPet(
@@ -124,7 +136,7 @@ data class ChildState(
 )
 
 object GrowthMeta {
-    val DEFAULT_DISCOVER_MODULES = listOf("focus", "adventure", "dex", "rope_jump", "timetable")
+    val DEFAULT_DISCOVER_MODULES = listOf("focus", "adventure", "dex", "rope_jump", "timetable", "challenges")
     val LEVELS = listOf(
         LevelSpec(0, "一颗蛋", "抱抱我，完成一件小事我就会慢慢破壳哦。"),
         LevelSpec(10, "破壳啦", "哇，外面的世界好暖和！快带我去看看吧。"),
@@ -416,7 +428,23 @@ object GrowthMeta {
                 unreadChat = childObj.optInt("unread_chat", 0),
                 pendingFriendRequests = childObj.optInt("pending_friend_requests", 0),
                 adventureXpToday = childObj.optInt("adventure_xp_today", 0),
-                adventureXpLimit = childObj.optInt("adventure_xp_limit", 10)
+                adventureXpLimit = childObj.optInt("adventure_xp_limit", 10),
+                equippedBadge = childObj.optJSONObject("equipped_badge")?.let { eb ->
+                    val ebId = eb.optString("id", "").trim()
+                    val bName = eb.optString("badge_name", "").trim()
+                    if (ebId.isNotEmpty() && bName.isNotEmpty()) {
+                        EquippedBadge(
+                            id = ebId,
+                            challengeId = eb.optString("challenge_id", ""),
+                            badgeName = bName,
+                            badgeEmoji = eb.optString("badge_emoji", "🏅").ifBlank { "🏅" },
+                            targetDays = eb.optInt("target_days", 1),
+                            taskLabel = eb.optString("task_label", ""),
+                            completedDate = eb.optString("completed_date", "")
+                        )
+                    } else null
+                },
+                badgeCount = childObj.optInt("badge_count", 0)
             ),
             childCount = obj.optInt("child_count", 1),
             tasks = tasks,

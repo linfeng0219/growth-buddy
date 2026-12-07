@@ -308,6 +308,7 @@
         <button type="button" class="sm on" data-subtab="today">📅 当日任务</button>
         <button type="button" class="sm" data-subtab="add">➕ 新增任务</button>
         <button type="button" class="sm" data-subtab="import">📋 群作业导入</button>
+        <button type="button" class="sm" data-subtab="challenges">🏅 打卡挑战</button>
         <button type="button" class="sm" data-subtab="all">📋 所有任务</button>
         <button type="button" class="sm" data-subtab="quiz">🌐 冒险题库</button>
       </div>
@@ -527,6 +528,73 @@
             <button type="button" class="sm ghost" id="btnClearPushedQuiz" style="font-size:11.5px;padding:3px 9px">🗑️ 全部清空</button>
           </div>
           <div id="pushedQuizList" style="max-height:200px;overflow-y:auto"></div>
+        </div>
+      </div>
+
+      <div id="subtab-challenges" class="panel" style="display:none">
+        <div class="panel-head"><h2>🏅 发布连续打卡挑战（孩子主动领取，达标得专属徽章）</h2></div>
+        <p style="font-size:12.5px;color:var(--muted);margin-bottom:10px">挑选一个日常任务并设定连续打卡天数；孩子在儿童端「🧭 发现 → 打卡挑战」自主接下挑战后，从领取日当天起连续完成该任务即可解锁专属荣誉徽章并佩戴展示。</p>
+        <div class="row2">
+          <div class="field">
+            <label>关联打卡任务</label>
+            <select id="chTaskId"></select>
+          </div>
+          <div class="field">
+            <label>连续打卡天数（1~365 天，断签归零）</label>
+            <input type="number" id="chTargetDays" value="7" min="1" max="365">
+            <div class="quick-chips">
+              <button type="button" class="qchip ch-day-chip" data-days="3">3天</button>
+              <button type="button" class="qchip ch-day-chip" data-days="7">7天</button>
+              <button type="button" class="qchip ch-day-chip" data-days="14">14天</button>
+              <button type="button" class="qchip ch-day-chip" data-days="21">21天</button>
+              <button type="button" class="qchip ch-day-chip" data-days="30">30天</button>
+            </div>
+          </div>
+        </div>
+        <div class="field">
+          <label>挑战名称（留空会自动按任务与天数生成）</label>
+          <input type="text" id="chTitle" maxlength="40" placeholder="例如：连续 7 天「阅读」大挑战">
+        </div>
+        <div class="row3">
+          <div class="field">
+            <label>徽章图标</label>
+            <input type="text" id="chBadgeEmoji" value="🏅" maxlength="8" style="text-align:center;font-size:18px">
+          </div>
+          <div class="field" style="grid-column:span 2">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px">
+              <label style="margin:0">专属徽章名称</label>
+              <button type="button" class="sm amber" id="btnSuggestChallengeBadge">✨ AI 推荐徽章名</button>
+            </div>
+            <input type="text" id="chBadgeName" maxlength="24" placeholder="例如：故事小书虫 / 七日飞跃小健将">
+            <div id="chBadgeSugs" class="quick-chips" style="margin-top:6px"></div>
+          </div>
+        </div>
+        <div class="row2">
+          <div class="field">
+            <label>达成额外成长值（选填，0 表示纯徽章荣誉）</label>
+            <input type="number" id="chBonusXp" value="0" min="0" max="200">
+          </div>
+          <div class="field">
+            <label>达成额外神秘蛋券（选填，0~20）</label>
+            <input type="number" id="chBonusCoupons" value="0" min="0" max="20">
+          </div>
+        </div>
+        <div class="field">
+          <label>可领取对象</label>
+          <select id="chScope">
+            <option value="all">全体孩子都可领取</option>
+            <option value="selected">仅指定孩子可领取</option>
+          </select>
+        </div>
+        <div class="scope-box" id="chAssignBox" style="display:none">
+          <div style="font-size:12.5px;color:var(--ink-soft);font-weight:600">勾选可看到并领取该挑战的孩子：</div>
+          <div class="check-pills" id="chChildChecks"></div>
+        </div>
+        <button type="button" class="primary" id="btnCreateChallenge" style="width:100%">🚀 发布打卡挑战</button>
+        <div class="msg" id="chMsg"></div>
+        <div style="margin-top:16px;padding-top:12px;border-top:1px dashed var(--hair)">
+          <h3 style="font-size:14px;color:var(--ink);margin:0 0 8px">🏆 已发布挑战与孩子进度</h3>
+          <div id="chPublishedList"></div>
         </div>
       </div>
     </section>
@@ -932,6 +1000,7 @@
         <label style="display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #e0d7c7;border-radius:8px;background:#faf7f0;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" data-ka-mod="dex" checked> 📖 图鉴与合影</label>
         <label style="display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #e0d7c7;border-radius:8px;background:#faf7f0;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" data-ka-mod="rope_jump" checked> 🪢 跳绳挑战</label>
         <label style="display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #e0d7c7;border-radius:8px;background:#faf7f0;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" data-ka-mod="timetable" checked> 📅 课程表</label>
+        <label style="display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #e0d7c7;border-radius:8px;background:#faf7f0;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" data-ka-mod="challenges" checked> 🏅 打卡挑战</label>
       </div>
     </div>
     <div class="field" style="margin-top:6px">
@@ -2001,11 +2070,11 @@
   });
   function switchTaskSubTab(st){
     activeTaskSubTab=st||"today";
-    if(["today","add","import","all","quiz"].indexOf(activeTaskSubTab)<0) activeTaskSubTab="today";
+    if(["today","add","import","challenges","all","quiz"].indexOf(activeTaskSubTab)<0) activeTaskSubTab="today";
     document.querySelectorAll("#taskSubTabs button").forEach(function(x){
       x.classList.toggle("on",x.getAttribute("data-subtab")===activeTaskSubTab);
     });
-    ["today","add","import","all","quiz"].forEach(function(k){
+    ["today","add","import","challenges","all","quiz"].forEach(function(k){
       var el=$id("subtab-"+k);
       if(el) el.style.display=(k===activeTaskSubTab)?"":"none";
     });
@@ -2160,7 +2229,139 @@
       });
       al.appendChild(row);
     });
+    renderChallengesTab();
   }
+
+  function renderChallengesTab(){
+    var sel=$id("chTaskId");
+    if(!sel)return;
+    var prevVal=sel.value;
+    sel.innerHTML="";
+    var enabledTasks=(data.tasks||[]).filter(function(t){return t.enabled;});
+    if(!enabledTasks.length){
+      var op=document.createElement("option");op.value="";op.textContent="暂无启用中的任务（请先新增任务）";
+      sel.appendChild(op);
+    }else{
+      enabledTasks.forEach(function(t){
+        var op=document.createElement("option");
+        op.value=t.id;
+        op.textContent=(t.emoji||"✨")+" "+t.label;
+        sel.appendChild(op);
+      });
+      if(prevVal&&enabledTasks.some(function(t){return t.id===prevVal;})) sel.value=prevVal;
+    }
+    renderChildCheckboxes("chChildChecks",getCheckedChildIds("chChildChecks"));
+
+    var box=$id("chPublishedList");box.innerHTML="";
+    var list=data.challenges||[];
+    if(!list.length){
+      box.innerHTML='<div style="color:var(--muted);font-size:13px;padding:10px 0">还没有发布打卡挑战，点击上方选任务与徽章名发起第一个挑战吧~</div>';
+      return;
+    }
+    list.forEach(function(ch){
+      var row=document.createElement("div");row.className="task-item";row.style.flexWrap="wrap";
+      var rewardStr=[];
+      if(ch.bonus_xp>0) rewardStr.push("+"+ch.bonus_xp+" XP");
+      if(ch.bonus_coupons>0) rewardStr.push("+"+ch.bonus_coupons+" 神秘蛋券");
+      var rewardHtml=rewardStr.length?' <span class="tag-sel">'+rewardStr.join(" / ")+'</span>':"";
+      var kidsHtml=(ch.children||[]).map(function(kc){
+        var txt=GBArt.esc(kc.child_name)+": ";
+        var sty="background:#f3efe6;color:#6b6052";
+        if(kc.status==="completed"){txt+="✅ 已获徽章("+(kc.completed_date||"")+")";sty="background:#e8f5ee;color:#2f6b4f";}
+        else if(kc.status==="active"){txt+="🔥 连签 "+kc.current_streak+"/"+ch.target_days+"天";sty="background:#fff4e5;color:#b8621b";}
+        else{txt+="待领取";}
+        return '<span style="display:inline-block;font-size:11.5px;padding:2px 8px;border-radius:999px;margin:2px 4px 2px 0;'+sty+'">'+txt+'</span>';
+      }).join("");
+      var offBadge=ch.enabled?"":'<span class="tag-off">已暂停</span>';
+      row.innerHTML='<div class="task-meta" style="flex:1;min-width:220px">'
+        +'<span style="font-size:20px">'+GBArt.esc(ch.badge_emoji||"🏅")+'</span>'
+        +'<div><strong>'+GBArt.esc(ch.title)+'</strong> · 徽章「'+GBArt.esc(ch.badge_name)+'」'+rewardHtml+offBadge
+        +'<div style="font-size:12px;color:var(--muted);margin-top:2px">关联任务：'+GBArt.esc(ch.task_label)+' · 目标连续 '+ch.target_days+' 天</div>'
+        +(kidsHtml?'<div style="margin-top:4px">'+kidsHtml+'</div>':"")
+        +'</div></div>'
+        +'<div style="display:flex;gap:6px;align-items:center">'
+        +'<button type="button" class="sm toggle-ch">'+(ch.enabled?"暂停":"启用")+'</button>'
+        +'<button type="button" class="sm danger del-ch">删除</button>'
+        +'</div>';
+      row.querySelector(".toggle-ch").addEventListener("click",async function(){
+        try{
+          await api("/api/parent/challenges/"+ch.id,{method:"PATCH",body:JSON.stringify({enabled:!ch.enabled})});
+          await loadOverview();
+        }catch(e){showToast(e.message,true);}
+      });
+      row.querySelector(".del-ch").addEventListener("click",async function(){
+        if(!this._arm){this._arm=true;this.textContent="确认删除？";var self=this;setTimeout(function(){self._arm=false;self.textContent="删除";},3000);return;}
+        try{
+          await api("/api/parent/challenges/"+ch.id,{method:"DELETE"});
+          showToast("已删除挑战");
+          await loadOverview();
+        }catch(e){showToast(e.message,true);}
+      });
+      box.appendChild(row);
+    });
+  }
+  $id("chScope").addEventListener("change",function(){
+    $id("chAssignBox").style.display=this.value==="selected"?"block":"none";
+  });
+  document.querySelectorAll(".ch-day-chip").forEach(function(b){
+    b.addEventListener("click",function(){$id("chTargetDays").value=b.getAttribute("data-days");});
+  });
+  $id("btnSuggestChallengeBadge").addEventListener("click",async function(){
+    var tid=$id("chTaskId").value;
+    var task=(data&&data.tasks||[]).find(function(t){return t.id===tid;});
+    if(!task){note("chMsg","请先选择一个关联任务",true);return;}
+    var days=parseInt($id("chTargetDays").value,10)||7;
+    var btn=this;btn.disabled=true;btn.textContent="✨ 推荐中...";
+    try{
+      var r=await api("/api/parent/challenges/suggest-badge",{
+        method:"POST",
+        body:JSON.stringify({task_label:task.label,task_type:task.task_type||"normal",target_days:days})
+      });
+      var box=$id("chBadgeSugs");box.innerHTML="";
+      var list=r.suggestions||[];
+      list.forEach(function(item,idx){
+        var chip=document.createElement("button");chip.type="button";chip.className="qchip";
+        chip.textContent=(item.badge_emoji||"🏅")+" "+item.badge_name;
+        chip.addEventListener("click",function(){
+          $id("chBadgeEmoji").value=item.badge_emoji||"🏅";
+          $id("chBadgeName").value=item.badge_name||"";
+        });
+        box.appendChild(chip);
+        if(idx===0&&!$id("chBadgeName").value.trim()){
+          $id("chBadgeEmoji").value=item.badge_emoji||"🏅";
+          $id("chBadgeName").value=item.badge_name||"";
+        }
+      });
+      note("chMsg",(r.ai_generated?"✨ AI 已结合任务生成推荐徽章名":"💡 已生成推荐徽章名")+"，点选下方标签即可填入（也可手动修改）");
+    }catch(e){note("chMsg",e.message,true);}
+    finally{btn.disabled=false;btn.textContent="✨ AI 推荐徽章名";}
+  });
+  $id("btnCreateChallenge").addEventListener("click",async function(){
+    try{
+      var tid=$id("chTaskId").value;
+      var scope=$id("chScope").value;
+      var targetIds=scope==="selected"?getCheckedChildIds("chChildChecks"):[];
+      await api("/api/parent/challenges",{
+        method:"POST",
+        body:JSON.stringify({
+          task_id:tid,
+          title:$id("chTitle").value.trim(),
+          target_days:parseInt($id("chTargetDays").value,10)||7,
+          badge_name:$id("chBadgeName").value.trim(),
+          badge_emoji:$id("chBadgeEmoji").value.trim()||"🏅",
+          bonus_xp:parseInt($id("chBonusXp").value,10)||0,
+          bonus_coupons:parseInt($id("chBonusCoupons").value,10)||0,
+          scope:scope,
+          target_child_ids:targetIds
+        })
+      });
+      $id("chTitle").value="";
+      $id("chBadgeName").value="";
+      $id("chBadgeSugs").innerHTML="";
+      note("chMsg","🎉 打卡挑战已发布！孩子可在「发现 → 打卡挑战」中领取啦~");
+      await loadOverview();
+    }catch(e){note("chMsg",e.message,true);}
+  });
 
   $id("btnCreateTask").addEventListener("click",async function(){
     try{
@@ -2345,7 +2546,7 @@
     });
   }
   var editingKidAuthId=null;
-  var ALL_DISCOVER_MODS=["focus","adventure","dex","rope_jump","timetable"];
+  var ALL_DISCOVER_MODS=["focus","adventure","dex","rope_jump","timetable","challenges"];
   function openKidAuthModal(c){
     editingKidAuthId=c.id;
     $id("kaTitle").textContent="设置 "+c.name+" 的账号与发现页配置";
@@ -2607,7 +2808,7 @@
     var cm=$id("childManageList");cm.innerHTML="";
     data.children.forEach(function(c){
       var accTxt=c.username?("账号 @"+GBArt.esc(c.username)+(c.has_password?"":" (未设密码)")):"未设独立账号";
-      var modsLen=Array.isArray(c.discover_modules)?c.discover_modules.length:5;
+      var modsLen=Array.isArray(c.discover_modules)?c.discover_modules.length:6;
       var maxGrps=(typeof c.max_owned_groups==="number"?c.max_owned_groups:3);
       var ageDiffTxt=(c.age||7)+"岁 · "+quizDiffLabel(c.quiz_difficulty)+"难度";
       var petNum=(Array.isArray(c.pets)?c.pets.length:0);
@@ -2616,7 +2817,7 @@
         avatarHtml:GBArt.avatarHtml(c.avatar_idx,c.avatar_url,40),
         name:c.name,
         badge:'<span class="tag-all">'+ageDiffTxt+'</span>',
-        tags:[accTxt,petTag,'⭐ '+c.xp+' XP','🧭 发现 '+modsLen+'/5','💬 建群上限 '+maxGrps],
+        tags:[accTxt,petTag,'⭐ '+c.xp+' XP','🧭 发现 '+modsLen+'/6','💬 建群上限 '+maxGrps],
         actionsHtml:'<button type="button" class="sm set-avatar">设头像</button><button type="button" class="sm set-auth">账号/发现页</button><button type="button" class="sm set-tt">📅 课程表</button><button type="button" class="sm danger del-kid">删除</button>'
       });
       row.querySelector(".set-avatar").addEventListener("click",function(){openAvatarModal({kind:"child",child:c});});

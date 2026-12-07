@@ -1056,10 +1056,10 @@ func TestDiscoverModulesConfigAndPetChatContinuity(t *testing.T) {
 	today := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
 	_, _ = doJSON(t, ts, "POST", "/api/child/starter-pet", kidTok, map[string]any{"speciesId": "b0", "date": today})
 
-	// 1. 默认发现页 5 个模块全开，家长调整为 ["focus","dex"] 后 /api/child/state 立即同步；设为空数组 [] 也必须保留为空
+	// 1. 默认发现页 6 个模块全开，家长调整为 ["focus","dex"] 后 /api/child/state 立即同步；设为空数组 [] 也必须保留为空
 	st, childState0 := doJSON(t, ts, "GET", "/api/child/state?date="+today, kidTok, nil)
-	if st != 200 || len(childState0["child"].(map[string]any)["discover_modules"].([]any)) != 5 {
-		t.Fatalf("expected default 5 discover_modules, got %d %+v", st, childState0)
+	if st != 200 || len(childState0["child"].(map[string]any)["discover_modules"].([]any)) != 6 {
+		t.Fatalf("expected default 6 discover_modules, got %d %+v", st, childState0)
 	}
 	st, updRes := doJSON(t, ts, "PATCH", "/api/parent/children/"+kidID, momTok, map[string]any{
 		"discover_modules": []string{"focus", "dex", "invalid_mod"},

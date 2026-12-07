@@ -1255,3 +1255,121 @@ func shuffleQuizSliceStrings(rng *rand.Rand, s []string) {
 		s[i], s[j] = s[j], s[i]
 	}
 }
+
+type BadgeSuggestion struct {
+	BadgeName  string `json:"badge_name"`
+	BadgeEmoji string `json:"badge_emoji"`
+}
+
+func SuggestBadgesFallback(taskLabel string, targetDays int, taskType string) []BadgeSuggestion {
+	lbl := strings.TrimSpace(taskLabel)
+	days := clampInt(targetDays, 1, 365)
+	switch {
+	case taskType == "rope_jump" || strings.Contains(lbl, "跳绳") || strings.Contains(lbl, "运动") || strings.Contains(lbl, "跑"):
+		return []BadgeSuggestion{
+			{BadgeName: fmt.Sprintf("%d日活力小飞侠", days), BadgeEmoji: "⚡"},
+			{BadgeName: "跃动风火轮勋章", BadgeEmoji: "🔥"},
+			{BadgeName: "运动小健将", BadgeEmoji: "🏅"},
+			{BadgeName: "元气坚持之星", BadgeEmoji: "🌟"},
+		}
+	case strings.Contains(lbl, "阅读") || strings.Contains(lbl, "书") || strings.Contains(lbl, "古诗") || strings.Contains(lbl, "语文"):
+		return []BadgeSuggestion{
+			{BadgeName: "故事小书虫", BadgeEmoji: "📖"},
+			{BadgeName: fmt.Sprintf("%d日书香探险家", days), BadgeEmoji: "🦉"},
+			{BadgeName: "妙笔小博士", BadgeEmoji: "✍️"},
+			{BadgeName: "博学小灯塔", BadgeEmoji: "🌟"},
+		}
+	case strings.Contains(lbl, "数学") || strings.Contains(lbl, "口算") || strings.Contains(lbl, "算"):
+		return []BadgeSuggestion{
+			{BadgeName: "神算小天才", BadgeEmoji: "🔢"},
+			{BadgeName: fmt.Sprintf("%d天逻辑小超人", days), BadgeEmoji: "🧠"},
+			{BadgeName: "智慧齿轮章", BadgeEmoji: "⚙️"},
+			{BadgeName: "数字冒险王", BadgeEmoji: "🏆"},
+		}
+	case strings.Contains(lbl, "英语") || strings.Contains(lbl, "单词"):
+		return []BadgeSuggestion{
+			{BadgeName: "小小双语星", BadgeEmoji: "🔤"},
+			{BadgeName: fmt.Sprintf("%d日英语小达人", days), BadgeEmoji: "🌍"},
+			{BadgeName: "开口勇气章", BadgeEmoji: "🎤"},
+			{BadgeName: "国际探索家", BadgeEmoji: "🚀"},
+		}
+	case strings.Contains(lbl, "琴") || strings.Contains(lbl, "画") || strings.Contains(lbl, "音") || strings.Contains(lbl, "舞"):
+		return []BadgeSuggestion{
+			{BadgeName: "小小艺术家", BadgeEmoji: "🎨"},
+			{BadgeName: fmt.Sprintf("%d天舞台闪耀星", days), BadgeEmoji: "🎵"},
+			{BadgeName: "指尖魔法师", BadgeEmoji: "✨"},
+			{BadgeName: "灵感小画眉", BadgeEmoji: "🌈"},
+		}
+	default:
+		shortLbl := truncateRunes(lbl, 6)
+		if shortLbl == "" {
+			shortLbl = "好习惯"
+		}
+		return []BadgeSuggestion{
+			{BadgeName: fmt.Sprintf("%d日%s小标兵", days, shortLbl), BadgeEmoji: "🏅"},
+			{BadgeName: fmt.Sprintf("%s坚持之星", shortLbl), BadgeEmoji: "🌟"},
+			{BadgeName: "自律小超人", BadgeEmoji: "🦸"},
+			{BadgeName: "习惯魔法徽章", BadgeEmoji: "✨"},
+		}
+	}
+}
+
+func (c *GeminiClient) SuggestChallengeBadges(
+	ctx context.Context,
+	cfg AISettings,
+	taskLabel string,
+	targetDays int,
+	taskType string,
+) ([]BadgeSuggestion, bool) {
+	days := clampInt(targetDays, 1, 365)
+	prompt := fmt.Sprintf(`家长要发布一个儿童连续打卡挑战：
+关联任务：%s
+任务类型：%s
+连续打卡目标天数：%d 天
+
+请推荐 4 个充满童趣、积极鼓励感、像游戏成就一样酷的荣誉徽章名称，并搭配 1 个最贴合的 Emoji。
+请严格返回纯 JSON（不要 Markdown 代码块）：
+{"suggestions":[{"badge_name":"...","badge_emoji":"🏅"}]}
+要求：每个 badge_name 控制在 3~8 个汉字，避免说教口吻，适合 5~12 岁孩子收藏佩戴。`,
+		nonEmpty(strings.TrimSpace(taskLabel), "每日好习惯"), nonEmpty(taskType, "normal"), days)
+
+	raw, _, err := c.completeWithTemp(
+		ctx,
+		cfg,
+		"你是儿童成长激励游戏的徽章设计师，只输出严格 JSON 格式的 4 个创意徽章名字与 Emoji。",
+		prompt,
+		0.85,
+		260,
+	)
+	if err != nil {
+		return SuggestBadgesFallback(taskLabel, days, taskType), false
+	}
+	var parsed struct {
+		Suggestions []BadgeSuggestion `json:"suggestions"`
+	}
+	cleaned := extractJSONObject(stripMarkdownFence(raw))
+	if err := json.Unmarshal([]byte(cleaned), &parsed); err != nil {
+		return SuggestBadgesFallback(taskLabel, days, taskType), false
+	}
+	out := make([]BadgeSuggestion, 0, 4)
+	seen := make(map[string]bool)
+	for _, s := range parsed.Suggestions {
+		name := truncateRunes(strings.TrimSpace(s.BadgeName), 16)
+		emoji := truncateRunes(strings.TrimSpace(s.BadgeEmoji), 4)
+		if name == "" || seen[name] {
+			continue
+		}
+		if emoji == "" {
+			emoji = "🏅"
+		}
+		seen[name] = true
+		out = append(out, BadgeSuggestion{BadgeName: name, BadgeEmoji: emoji})
+		if len(out) >= 4 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return SuggestBadgesFallback(taskLabel, days, taskType), false
+	}
+	return out, true
+}

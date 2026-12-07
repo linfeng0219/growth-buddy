@@ -474,6 +474,40 @@ func (s *Store) initSchema() error {
 			updated_at INTEGER NOT NULL
 		);
 		CREATE INDEX IF NOT EXISTS idx_timetable_child_day ON child_timetable(child_id, weekday, slot_order);
+
+		CREATE TABLE IF NOT EXISTS checkin_challenges (
+			id TEXT PRIMARY KEY,
+			family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+			task_id TEXT NOT NULL,
+			task_label TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL,
+			target_days INTEGER NOT NULL DEFAULT 7,
+			badge_name TEXT NOT NULL,
+			badge_emoji TEXT NOT NULL DEFAULT '🏅',
+			bonus_xp INTEGER NOT NULL DEFAULT 0,
+			bonus_coupons INTEGER NOT NULL DEFAULT 0,
+			scope TEXT NOT NULL DEFAULT 'all',
+			target_child_ids_json TEXT NOT NULL DEFAULT '[]',
+			enabled INTEGER NOT NULL DEFAULT 1,
+			created_at INTEGER NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_challenges_family ON checkin_challenges(family_id, created_at DESC);
+
+		CREATE TABLE IF NOT EXISTS child_challenges (
+			id TEXT PRIMARY KEY,
+			family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+			challenge_id TEXT NOT NULL REFERENCES checkin_challenges(id) ON DELETE CASCADE,
+			child_id TEXT NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+			status TEXT NOT NULL DEFAULT 'active',
+			claimed_date TEXT NOT NULL,
+			current_streak INTEGER NOT NULL DEFAULT 0,
+			last_checkin_date TEXT NOT NULL DEFAULT '',
+			completed_at INTEGER NOT NULL DEFAULT 0,
+			completed_date TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			UNIQUE(challenge_id, child_id)
+		);
+		CREATE INDEX IF NOT EXISTS idx_child_challenges_kid ON child_challenges(child_id, status);
 	`
 	if err := s.db.ExecRaw(ddl); err != nil {
 		return err
@@ -502,6 +536,7 @@ func (s *Store) initSchema() error {
 		{"children", "adventure_win_xp", "adventure_win_xp INTEGER NOT NULL DEFAULT 0"},
 		{"children", "friend_code", "friend_code TEXT NOT NULL DEFAULT ''"},
 		{"children", "last_seen_at", "last_seen_at INTEGER NOT NULL DEFAULT 0"},
+		{"children", "equipped_badge_id", "equipped_badge_id TEXT NOT NULL DEFAULT ''"},
 		{"polaroids", "avatar_data", "avatar_data TEXT NOT NULL DEFAULT ''"},
 		{"polaroids", "pet_name", "pet_name TEXT NOT NULL DEFAULT ''"},
 		{"polaroids", "ai_caption", "ai_caption TEXT NOT NULL DEFAULT ''"},
@@ -1084,31 +1119,43 @@ type ChildPetDTO struct {
 	CreatedAt    int64  `json:"created_at"`
 }
 
+type EquippedBadgeDTO struct {
+	ID            string `json:"id"`
+	ChallengeID   string `json:"challenge_id"`
+	BadgeName     string `json:"badge_name"`
+	BadgeEmoji    string `json:"badge_emoji"`
+	TargetDays    int    `json:"target_days"`
+	TaskLabel     string `json:"task_label"`
+	CompletedDate string `json:"completed_date"`
+}
+
 type ChildSummaryDTO struct {
-	ID               string   `json:"id"`
-	Name             string   `json:"name"`
-	AvatarIdx        int      `json:"avatar_idx"`
-	AvatarURL        string   `json:"avatar_url"`
-	PetName          string   `json:"pet_name"`
-	ActivePetID      string   `json:"active_pet_id"`
-	NeedsStarterPet  bool     `json:"needs_starter_pet"`
-	XP               int      `json:"xp"`
-	Coupons          int      `json:"coupons"`
-	ActiveCompanion  *string  `json:"active_companion"`
-	Muted            bool     `json:"muted"`
-	HasPin           bool     `json:"has_pin"`
-	PetHealth        string   `json:"pet_health"`
-	HealProgress     int      `json:"heal_progress"`
-	HealTarget       int      `json:"heal_target"`
-	Age              int      `json:"age"`
-	QuizDifficulty   string   `json:"quiz_difficulty"`
-	DiscoverModules  []string `json:"discover_modules"`
-	MaxOwnedGroups   int      `json:"max_owned_groups"`
-	UnreadLetters    int      `json:"unread_letters"`
-	UnreadChat       int      `json:"unread_chat"`
-	PendingFriends   int      `json:"pending_friend_requests"`
-	AdventureXPToday int      `json:"adventure_xp_today"`
-	AdventureXPLimit int      `json:"adventure_xp_limit"`
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	AvatarIdx        int               `json:"avatar_idx"`
+	AvatarURL        string            `json:"avatar_url"`
+	PetName          string            `json:"pet_name"`
+	ActivePetID      string            `json:"active_pet_id"`
+	NeedsStarterPet  bool              `json:"needs_starter_pet"`
+	XP               int               `json:"xp"`
+	Coupons          int               `json:"coupons"`
+	ActiveCompanion  *string           `json:"active_companion"`
+	Muted            bool              `json:"muted"`
+	HasPin           bool              `json:"has_pin"`
+	PetHealth        string            `json:"pet_health"`
+	HealProgress     int               `json:"heal_progress"`
+	HealTarget       int               `json:"heal_target"`
+	Age              int               `json:"age"`
+	QuizDifficulty   string            `json:"quiz_difficulty"`
+	DiscoverModules  []string          `json:"discover_modules"`
+	MaxOwnedGroups   int               `json:"max_owned_groups"`
+	UnreadLetters    int               `json:"unread_letters"`
+	UnreadChat       int               `json:"unread_chat"`
+	PendingFriends   int               `json:"pending_friend_requests"`
+	AdventureXPToday int               `json:"adventure_xp_today"`
+	AdventureXPLimit int               `json:"adventure_xp_limit"`
+	EquippedBadge    *EquippedBadgeDTO `json:"equipped_badge,omitempty"`
+	BadgeCount       int               `json:"badge_count"`
 }
 
 type ChildStateDTO struct {
@@ -1461,9 +1508,11 @@ func (s *Store) getCatalogForChildLocked(tx *Tx, familyID, childID string) ([]Sp
 
 func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) (*ChildStateDTO, error) {
 	s.syncChildHealthLocked(tx, childID, todayStr)
+	s.syncChildChallengesLocked(tx, childID, todayStr)
 	var child ChildSummaryDTO
+	var equippedBadgeID string
 	err := tx.QueryRow(`
-		SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, xp, coupons, muted, pin, age, quiz_difficulty, adventure_win_date, adventure_win_xp, COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3)
+		SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, xp, coupons, muted, pin, age, quiz_difficulty, adventure_win_date, adventure_win_xp, COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3), COALESCE(equipped_badge_id, '')
 		FROM children WHERE id = ? AND family_id = ?
 	`, func(r SQLiteRow) error {
 		cid := r.String(0)
@@ -1472,6 +1521,7 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 		if advDate == todayStr {
 			advXP = r.Int(12)
 		}
+		equippedBadgeID = strings.TrimSpace(r.String(15))
 		child = ChildSummaryDTO{
 			ID:               cid,
 			Name:             r.String(1),
@@ -1494,6 +1544,15 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 	}, childID, familyID)
 	if err != nil {
 		return nil, err
+	}
+	var badgeCount int
+	_ = tx.QueryRow("SELECT COUNT(*) FROM child_challenges WHERE child_id = ? AND status = 'completed'", func(r SQLiteRow) error {
+		badgeCount = r.Int(0)
+		return nil
+	}, childID)
+	child.BadgeCount = badgeCount
+	if equippedBadgeID != "" {
+		child.EquippedBadge = s.loadEquippedBadgeLocked(tx, childID, equippedBadgeID)
 	}
 	pets, activePet := s.listChildPetsLocked(tx, familyID, childID, child.Name)
 	if activePet != nil {
@@ -1678,19 +1737,20 @@ func (s *Store) GetChildState(familyID, childID, todayStr string) (*ChildStateDT
 }
 
 type CheckinResult struct {
-	LogID          string         `json:"logId"`
-	Task           TaskDTO        `json:"task"`
-	Pts            int            `json:"pts"`
-	HealUsed       int            `json:"healUsed"`
-	GrownXP        int            `json:"grownXp"`
-	PrevLv         int            `json:"prevLv"`
-	NewLv          int            `json:"newLv"`
-	NewXP          int            `json:"newXp"`
-	ActualCount    *int           `json:"actualCount"`
-	ActualDuration *int           `json:"actualDuration"`
-	HasPhoto       bool           `json:"hasPhoto"`
-	PhotoURL       string         `json:"photoUrl,omitempty"`
-	State          *ChildStateDTO `json:"state"`
+	LogID              string                 `json:"logId"`
+	Task               TaskDTO                `json:"task"`
+	Pts                int                    `json:"pts"`
+	HealUsed           int                    `json:"healUsed"`
+	GrownXP            int                    `json:"grownXp"`
+	PrevLv             int                    `json:"prevLv"`
+	NewLv              int                    `json:"newLv"`
+	NewXP              int                    `json:"newXp"`
+	ActualCount        *int                   `json:"actualCount"`
+	ActualDuration     *int                   `json:"actualDuration"`
+	HasPhoto           bool                   `json:"hasPhoto"`
+	PhotoURL           string                 `json:"photoUrl,omitempty"`
+	UnlockedChallenges []UnlockedChallengeDTO `json:"unlocked_challenges,omitempty"`
+	State              *ChildStateDTO         `json:"state"`
 }
 
 func sanitizeCheckinPhotoData(raw string) (string, error) {
@@ -1857,6 +1917,7 @@ func (s *Store) CheckinTask(familyID, childID, taskID, todayStr string, actualCo
 		); err != nil {
 			return err
 		}
+		unlocked := s.advanceChallengesOnCheckinLocked(tx, familyID, childID, task.ID, todayStr)
 
 		st, err := s.getChildStateLocked(tx, familyID, childID, todayStr)
 		if err != nil {
@@ -1867,19 +1928,20 @@ func (s *Store) CheckinTask(familyID, childID, taskID, todayStr string, actualCo
 			photoURL = "/api/checkin-photo/" + logID
 		}
 		res = &CheckinResult{
-			LogID:          logID,
-			Task:           task,
-			Pts:            task.Pts,
-			HealUsed:       healUsed,
-			GrownXP:        grownXP,
-			PrevLv:         prevLv,
-			NewLv:          newLv,
-			NewXP:          newXP,
-			ActualCount:    actualCount,
-			ActualDuration: actualDuration,
-			HasPhoto:       cleanPhoto != "",
-			PhotoURL:       photoURL,
-			State:          st,
+			LogID:              logID,
+			Task:               task,
+			Pts:                task.Pts,
+			HealUsed:           healUsed,
+			GrownXP:            grownXP,
+			PrevLv:             prevLv,
+			NewLv:              newLv,
+			NewXP:              newXP,
+			ActualCount:        actualCount,
+			ActualDuration:     actualDuration,
+			HasPhoto:           cleanPhoto != "",
+			PhotoURL:           photoURL,
+			UnlockedChallenges: unlocked,
+			State:              st,
 		}
 		return nil
 	})
@@ -2036,6 +2098,7 @@ func (s *Store) UndoLastCheckin(familyID, childID, todayStr string) (*CheckinLog
 		if err := s.revertEarnedPointsLocked(tx, childID, last.Pts); err != nil {
 			return err
 		}
+		s.revertChallengesOnUndoLocked(tx, familyID, childID, last.TaskID, last.CheckinDate)
 		undone = &last
 		if todayStr != "" {
 			st, _ = s.getChildStateLocked(tx, familyID, childID, todayStr)
@@ -2094,6 +2157,7 @@ func (s *Store) ParentCheckin(familyID, childID, taskID, todayStr string) error 
 		if _, _, _, _, _, err := s.applyEarnedPointsLocked(tx, childID, pts); err != nil {
 			return err
 		}
+		_ = s.advanceChallengesOnCheckinLocked(tx, familyID, childID, taskID, todayStr)
 		return nil
 	})
 }
@@ -2124,6 +2188,7 @@ func (s *Store) UndoTaskCheckin(familyID, childID, taskID, todayStr string) (*Ch
 		if err := s.revertEarnedPointsLocked(tx, childID, last.Pts); err != nil {
 			return err
 		}
+		s.revertChallengesOnUndoLocked(tx, familyID, childID, last.TaskID, last.CheckinDate)
 		undone = &last
 		return nil
 	})
@@ -3011,6 +3076,11 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 			}, familyID,
 		)
 
+		familyChallenges, err := s.listFamilyChallengesLocked(tx, familyID, todayStr)
+		if err != nil {
+			return err
+		}
+
 		out = map[string]any{
 			"today":                todayStr,
 			"family":               fam,
@@ -3018,6 +3088,7 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 			"parents":              parents,
 			"children":             childrenEnriched,
 			"tasks":                tasks,
+			"challenges":           familyChallenges,
 			"catalog":              catalog,
 			"egg_grants":           grants,
 			"unread_child_letters": unreadChildLetters,
@@ -5697,11 +5768,11 @@ func NormalizeMaxOwnedGroups(n int) int {
 	return n
 }
 
-var DefaultDiscoverModules = []string{"focus", "adventure", "dex", "rope_jump", "timetable"}
+var DefaultDiscoverModules = []string{"focus", "adventure", "dex", "rope_jump", "timetable", "challenges"}
 
 func isValidDiscoverModule(id string) bool {
 	switch id {
-	case "focus", "adventure", "dex", "rope_jump", "timetable":
+	case "focus", "adventure", "dex", "rope_jump", "timetable", "challenges":
 		return true
 	default:
 		return false
@@ -5926,4 +5997,771 @@ func (s *Store) SaveChildTimetable(familyID, childID string, weekdayFilter int, 
 		return e
 	})
 	return out, err
+}
+
+type CheckinChallengeDTO struct {
+	ID             string   `json:"id"`
+	FamilyID       string   `json:"family_id"`
+	TaskID         string   `json:"task_id"`
+	TaskLabel      string   `json:"task_label"`
+	Title          string   `json:"title"`
+	TargetDays     int      `json:"target_days"`
+	BadgeName      string   `json:"badge_name"`
+	BadgeEmoji     string   `json:"badge_emoji"`
+	BonusXP        int      `json:"bonus_xp"`
+	BonusCoupons   int      `json:"bonus_coupons"`
+	Scope          string   `json:"scope"`
+	TargetChildIDs []string `json:"target_child_ids,omitempty"`
+	Enabled        bool     `json:"enabled"`
+	CreatedAt      int64    `json:"created_at"`
+}
+
+type ChildChallengeDTO struct {
+	ID              string `json:"id"`
+	ChallengeID     string `json:"challenge_id"`
+	TaskID          string `json:"task_id"`
+	TaskLabel       string `json:"task_label"`
+	Title           string `json:"title"`
+	TargetDays      int    `json:"target_days"`
+	BadgeName       string `json:"badge_name"`
+	BadgeEmoji      string `json:"badge_emoji"`
+	BonusXP         int    `json:"bonus_xp"`
+	BonusCoupons    int    `json:"bonus_coupons"`
+	Status          string `json:"status"` // available | active | completed
+	ClaimedDate     string `json:"claimed_date,omitempty"`
+	CurrentStreak   int    `json:"current_streak"`
+	LastCheckinDate string `json:"last_checkin_date,omitempty"`
+	TodayChecked    bool   `json:"today_checked"`
+	CompletedDate   string `json:"completed_date,omitempty"`
+	CompletedAt     int64  `json:"completed_at,omitempty"`
+	Equipped        bool   `json:"equipped,omitempty"`
+}
+
+type UnlockedChallengeDTO struct {
+	ChildChallengeID string `json:"child_challenge_id"`
+	ChallengeID      string `json:"challenge_id"`
+	Title            string `json:"title"`
+	TaskLabel        string `json:"task_label"`
+	TargetDays       int    `json:"target_days"`
+	BadgeName        string `json:"badge_name"`
+	BadgeEmoji       string `json:"badge_emoji"`
+	BonusXP          int    `json:"bonus_xp"`
+	BonusCoupons     int    `json:"bonus_coupons"`
+	CompletedDate    string `json:"completed_date"`
+}
+
+type CreateChallengeInput struct {
+	TaskID         string   `json:"task_id"`
+	Title          string   `json:"title"`
+	TargetDays     int      `json:"target_days"`
+	BadgeName      string   `json:"badge_name"`
+	BadgeEmoji     string   `json:"badge_emoji"`
+	BonusXP        int      `json:"bonus_xp"`
+	BonusCoupons   int      `json:"bonus_coupons"`
+	Scope          string   `json:"scope"`
+	TargetChildIDs []string `json:"target_child_ids"`
+}
+
+func prevCalendarDay(dateStr string) string {
+	t, err := time.Parse("2006-01-02", dateStr)
+	if err != nil {
+		return ""
+	}
+	return t.AddDate(0, 0, -1).Format("2006-01-02")
+}
+
+func parseTargetChildIDsJSON(raw string) []string {
+	var list []string
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	_ = json.Unmarshal([]byte(raw), &list)
+	return list
+}
+
+func challengeAppliesToChild(scope string, targetIDs []string, childID string) bool {
+	if scope != "selected" {
+		return true
+	}
+	for _, id := range targetIDs {
+		if id == childID {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) loadEquippedBadgeLocked(tx *Tx, childID, badgeID string) *EquippedBadgeDTO {
+	if strings.TrimSpace(badgeID) == "" {
+		return nil
+	}
+	var b EquippedBadgeDTO
+	err := tx.QueryRow(`
+		SELECT cc.id, cc.challenge_id, ch.badge_name, ch.badge_emoji, ch.target_days, ch.task_label, cc.completed_date
+		FROM child_challenges cc
+		JOIN checkin_challenges ch ON ch.id = cc.challenge_id
+		WHERE cc.id = ? AND cc.child_id = ? AND cc.status = 'completed'
+	`, func(r SQLiteRow) error {
+		b = EquippedBadgeDTO{
+			ID:            r.String(0),
+			ChallengeID:   r.String(1),
+			BadgeName:     r.String(2),
+			BadgeEmoji:    r.String(3),
+			TargetDays:    r.Int(4),
+			TaskLabel:     r.String(5),
+			CompletedDate: r.String(6),
+		}
+		return nil
+	}, badgeID, childID)
+	if err != nil {
+		return nil
+	}
+	return &b
+}
+
+func (s *Store) syncChildChallengesLocked(tx *Tx, childID, todayStr string) {
+	yest := prevCalendarDay(todayStr)
+	if yest == "" {
+		return
+	}
+	type staleRow struct {
+		id string
+	}
+	var toReset []staleRow
+	_ = tx.Query(`
+		SELECT id, current_streak, last_checkin_date
+		FROM child_challenges
+		WHERE child_id = ? AND status = 'active' AND current_streak > 0 AND last_checkin_date != ''
+	`, func(r SQLiteRow) error {
+		lastDate := r.String(2)
+		if lastDate != todayStr && lastDate != yest {
+			toReset = append(toReset, staleRow{id: r.String(0)})
+		}
+		return nil
+	}, childID)
+	for _, row := range toReset {
+		_, _ = tx.Exec("UPDATE child_challenges SET current_streak = 0, last_checkin_date = '' WHERE id = ?", row.id)
+	}
+}
+
+func (s *Store) completeChildChallengeLocked(tx *Tx, ccID, childID, todayStr string, bonusXP, bonusCoupons int) {
+	now := nowMs()
+	_, _ = tx.Exec(
+		"UPDATE child_challenges SET status = 'completed', completed_at = ?, completed_date = ? WHERE id = ?",
+		now, todayStr, ccID,
+	)
+	if bonusXP > 0 {
+		_, _, _, _, _, _ = s.applyEarnedPointsLocked(tx, childID, bonusXP)
+	}
+	if bonusCoupons > 0 {
+		_, _ = tx.Exec("UPDATE children SET coupons = coupons + ? WHERE id = ?", bonusCoupons, childID)
+	}
+	var curEquipped string
+	_ = tx.QueryRow("SELECT COALESCE(equipped_badge_id, '') FROM children WHERE id = ?", func(r SQLiteRow) error {
+		curEquipped = strings.TrimSpace(r.String(0))
+		return nil
+	}, childID)
+	if curEquipped == "" {
+		_, _ = tx.Exec("UPDATE children SET equipped_badge_id = ? WHERE id = ?", ccID, childID)
+	}
+}
+
+func (s *Store) advanceChallengesOnCheckinLocked(tx *Tx, familyID, childID, taskID, todayStr string) []UnlockedChallengeDTO {
+	s.syncChildChallengesLocked(tx, childID, todayStr)
+	yest := prevCalendarDay(todayStr)
+
+	type rowInfo struct {
+		ccID         string
+		chID         string
+		title        string
+		taskLabel    string
+		targetDays   int
+		badgeName    string
+		badgeEmoji   string
+		bonusXP      int
+		bonusCoupons int
+		curStreak    int
+		lastDate     string
+	}
+	var rows []rowInfo
+	_ = tx.Query(`
+		SELECT cc.id, ch.id, ch.title, ch.task_label, ch.target_days, ch.badge_name, ch.badge_emoji,
+		       ch.bonus_xp, ch.bonus_coupons, cc.current_streak, cc.last_checkin_date
+		FROM child_challenges cc
+		JOIN checkin_challenges ch ON ch.id = cc.challenge_id
+		WHERE cc.child_id = ? AND cc.family_id = ? AND cc.status = 'active' AND ch.task_id = ? AND ch.enabled = 1
+	`, func(r SQLiteRow) error {
+		rows = append(rows, rowInfo{
+			ccID:         r.String(0),
+			chID:         r.String(1),
+			title:        r.String(2),
+			taskLabel:    r.String(3),
+			targetDays:   clampInt(r.Int(4), 1, 365),
+			badgeName:    r.String(5),
+			badgeEmoji:   r.String(6),
+			bonusXP:      clampInt(r.Int(7), 0, 200),
+			bonusCoupons: clampInt(r.Int(8), 0, 20),
+			curStreak:    r.Int(9),
+			lastDate:     r.String(10),
+		})
+		return nil
+	}, childID, familyID, taskID)
+
+	unlocked := make([]UnlockedChallengeDTO, 0)
+	for _, item := range rows {
+		if item.lastDate == todayStr {
+			continue
+		}
+		nextStreak := 1
+		if item.lastDate != "" && item.lastDate == yest {
+			nextStreak = item.curStreak + 1
+		}
+		_, _ = tx.Exec(
+			"UPDATE child_challenges SET current_streak = ?, last_checkin_date = ? WHERE id = ?",
+			nextStreak, todayStr, item.ccID,
+		)
+		if nextStreak >= item.targetDays {
+			s.completeChildChallengeLocked(tx, item.ccID, childID, todayStr, item.bonusXP, item.bonusCoupons)
+			unlocked = append(unlocked, UnlockedChallengeDTO{
+				ChildChallengeID: item.ccID,
+				ChallengeID:      item.chID,
+				Title:            item.title,
+				TaskLabel:        item.taskLabel,
+				TargetDays:       item.targetDays,
+				BadgeName:        item.badgeName,
+				BadgeEmoji:       item.badgeEmoji,
+				BonusXP:          item.bonusXP,
+				BonusCoupons:     item.bonusCoupons,
+				CompletedDate:    todayStr,
+			})
+		}
+	}
+	return unlocked
+}
+
+func (s *Store) revertChallengesOnUndoLocked(tx *Tx, familyID, childID, taskID, checkinDate string) {
+	if taskID == "" || checkinDate == "" {
+		return
+	}
+	var remaining int
+	_ = tx.QueryRow(
+		"SELECT COUNT(*) FROM checkin_logs WHERE child_id = ? AND task_id = ? AND checkin_date = ? AND COALESCE(log_type, 'checkin') = 'checkin'",
+		func(r SQLiteRow) error {
+			remaining = r.Int(0)
+			return nil
+		}, childID, taskID, checkinDate,
+	)
+	if remaining > 0 {
+		return
+	}
+	prev := prevCalendarDay(checkinDate)
+	type activeRow struct {
+		id     string
+		streak int
+	}
+	var rows []activeRow
+	_ = tx.Query(`
+		SELECT cc.id, cc.current_streak
+		FROM child_challenges cc
+		JOIN checkin_challenges ch ON ch.id = cc.challenge_id
+		WHERE cc.child_id = ? AND cc.family_id = ? AND cc.status = 'active' AND ch.task_id = ? AND cc.last_checkin_date = ?
+	`, func(r SQLiteRow) error {
+		rows = append(rows, activeRow{id: r.String(0), streak: r.Int(1)})
+		return nil
+	}, childID, familyID, taskID, checkinDate)
+	for _, r := range rows {
+		ns := r.streak - 1
+		if ns <= 0 {
+			_, _ = tx.Exec("UPDATE child_challenges SET current_streak = 0, last_checkin_date = '' WHERE id = ?", r.id)
+		} else {
+			_, _ = tx.Exec("UPDATE child_challenges SET current_streak = ?, last_checkin_date = ? WHERE id = ?", ns, prev, r.id)
+		}
+	}
+}
+
+func (s *Store) CreateCheckinChallenge(familyID string, in CreateChallengeInput) (*CheckinChallengeDTO, error) {
+	taskID := strings.TrimSpace(in.TaskID)
+	if taskID == "" {
+		return nil, errors.New("请选择一个关联任务")
+	}
+	badgeName := truncateRunes(strings.TrimSpace(in.BadgeName), 24)
+	if badgeName == "" {
+		return nil, errors.New("请填写专属徽章名称")
+	}
+	badgeEmoji := truncateRunes(strings.TrimSpace(in.BadgeEmoji), 8)
+	if badgeEmoji == "" {
+		badgeEmoji = "🏅"
+	}
+	targetDays := clampInt(in.TargetDays, 1, 365)
+	bonusXP := clampInt(in.BonusXP, 0, 200)
+	bonusCoupons := clampInt(in.BonusCoupons, 0, 20)
+	scope := "all"
+	if in.Scope == "selected" {
+		scope = "selected"
+	}
+
+	var out *CheckinChallengeDTO
+	err := s.db.WithTx(func(tx *Tx) error {
+		var taskLabel string
+		if err := tx.QueryRow("SELECT label FROM tasks WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+			taskLabel = r.String(0)
+			return nil
+		}, taskID, familyID); err != nil {
+			return errors.New("关联任务不存在")
+		}
+
+		title := truncateRunes(strings.TrimSpace(in.Title), 40)
+		if title == "" {
+			title = fmt.Sprintf("连续 %d 天「%s」", targetDays, truncateRunes(taskLabel, 18))
+		}
+
+		var validTargetIDs []string
+		if scope == "selected" {
+			seen := make(map[string]bool)
+			for _, cid := range in.TargetChildIDs {
+				clean := strings.TrimSpace(cid)
+				if clean == "" || seen[clean] {
+					continue
+				}
+				var ok int
+				if err := tx.QueryRow("SELECT 1 FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+					ok = r.Int(0)
+					return nil
+				}, clean, familyID); err == nil && ok == 1 {
+					seen[clean] = true
+					validTargetIDs = append(validTargetIDs, clean)
+				}
+			}
+			if len(validTargetIDs) == 0 {
+				return errors.New("指定孩子范围至少需勾选一位孩子")
+			}
+		}
+
+		targetJSONBytes, _ := json.Marshal(validTargetIDs)
+		id := GenID("ch_")
+		now := nowMs()
+		if _, err := tx.Exec(
+			`INSERT INTO checkin_challenges
+			 (id, family_id, task_id, task_label, title, target_days, badge_name, badge_emoji, bonus_xp, bonus_coupons, scope, target_child_ids_json, enabled, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+			id, familyID, taskID, taskLabel, title, targetDays, badgeName, badgeEmoji, bonusXP, bonusCoupons, scope, string(targetJSONBytes), now,
+		); err != nil {
+			return err
+		}
+		out = &CheckinChallengeDTO{
+			ID:             id,
+			FamilyID:       familyID,
+			TaskID:         taskID,
+			TaskLabel:      taskLabel,
+			Title:          title,
+			TargetDays:     targetDays,
+			BadgeName:      badgeName,
+			BadgeEmoji:     badgeEmoji,
+			BonusXP:        bonusXP,
+			BonusCoupons:   bonusCoupons,
+			Scope:          scope,
+			TargetChildIDs: validTargetIDs,
+			Enabled:        true,
+			CreatedAt:      now,
+		}
+		return nil
+	})
+	return out, err
+}
+
+func (s *Store) listFamilyChallengesLocked(tx *Tx, familyID, todayStr string) ([]map[string]any, error) {
+	list := make([]map[string]any, 0)
+	type kidBasic struct {
+		id   string
+		name string
+	}
+	var kids []kidBasic
+	_ = tx.Query("SELECT id, name FROM children WHERE family_id = ? ORDER BY created_at ASC", func(r SQLiteRow) error {
+		kids = append(kids, kidBasic{id: r.String(0), name: r.String(1)})
+		return nil
+	}, familyID)
+	for _, k := range kids {
+		s.syncChildChallengesLocked(tx, k.id, todayStr)
+	}
+
+	type claimRec struct {
+		status        string
+		currentStreak int
+		completedDate string
+	}
+	claimMap := make(map[string]claimRec)
+	_ = tx.Query("SELECT challenge_id, child_id, status, current_streak, completed_date FROM child_challenges WHERE family_id = ?", func(r SQLiteRow) error {
+		claimMap[r.String(0)+"|"+r.String(1)] = claimRec{
+			status:        r.String(2),
+			currentStreak: r.Int(3),
+			completedDate: r.String(4),
+		}
+		return nil
+	}, familyID)
+
+	var rawChallenges []CheckinChallengeDTO
+	if err := tx.Query(`
+		SELECT id, family_id, task_id, task_label, title, target_days, badge_name, badge_emoji,
+		       bonus_xp, bonus_coupons, scope, target_child_ids_json, enabled, created_at
+		FROM checkin_challenges
+		WHERE family_id = ?
+		ORDER BY created_at DESC
+	`, func(r SQLiteRow) error {
+		rawChallenges = append(rawChallenges, CheckinChallengeDTO{
+			ID:             r.String(0),
+			FamilyID:       r.String(1),
+			TaskID:         r.String(2),
+			TaskLabel:      r.String(3),
+			Title:          r.String(4),
+			TargetDays:     r.Int(5),
+			BadgeName:      r.String(6),
+			BadgeEmoji:     r.String(7),
+			BonusXP:        r.Int(8),
+			BonusCoupons:   r.Int(9),
+			Scope:          r.String(10),
+			TargetChildIDs: parseTargetChildIDsJSON(r.String(11)),
+			Enabled:        r.Int(12) != 0,
+			CreatedAt:      r.Int64(13),
+		})
+		return nil
+	}, familyID); err != nil {
+		return nil, err
+	}
+
+	for _, ch := range rawChallenges {
+		childProgress := make([]map[string]any, 0)
+		for _, k := range kids {
+			if !challengeAppliesToChild(ch.Scope, ch.TargetChildIDs, k.id) {
+				continue
+			}
+			rec, ok := claimMap[ch.ID+"|"+k.id]
+			st := "available"
+			streak := 0
+			compDate := ""
+			if ok {
+				st = rec.status
+				streak = rec.currentStreak
+				compDate = rec.completedDate
+			}
+			childProgress = append(childProgress, map[string]any{
+				"child_id":       k.id,
+				"child_name":     k.name,
+				"status":         st,
+				"current_streak": streak,
+				"completed_date": compDate,
+			})
+		}
+		list = append(list, map[string]any{
+			"id":               ch.ID,
+			"task_id":          ch.TaskID,
+			"task_label":       ch.TaskLabel,
+			"title":            ch.Title,
+			"target_days":      ch.TargetDays,
+			"badge_name":       ch.BadgeName,
+			"badge_emoji":      ch.BadgeEmoji,
+			"bonus_xp":         ch.BonusXP,
+			"bonus_coupons":    ch.BonusCoupons,
+			"scope":            ch.Scope,
+			"target_child_ids": ch.TargetChildIDs,
+			"enabled":          ch.Enabled,
+			"created_at":       ch.CreatedAt,
+			"children":         childProgress,
+		})
+	}
+	return list, nil
+}
+
+func (s *Store) ListFamilyChallenges(familyID, todayStr string) ([]map[string]any, error) {
+	var list []map[string]any
+	err := s.db.WithLock(func(tx *Tx) error {
+		var e error
+		list, e = s.listFamilyChallengesLocked(tx, familyID, todayStr)
+		return e
+	})
+	return list, err
+}
+
+func (s *Store) UpdateCheckinChallengeEnabled(familyID, challengeID string, enabled bool) error {
+	return s.db.WithTx(func(tx *Tx) error {
+		var exists int
+		if err := tx.QueryRow("SELECT 1 FROM checkin_challenges WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+			exists = r.Int(0)
+			return nil
+		}, challengeID, familyID); err != nil || exists == 0 {
+			return ErrNotFound
+		}
+		en := 0
+		if enabled {
+			en = 1
+		}
+		_, err := tx.Exec("UPDATE checkin_challenges SET enabled = ? WHERE id = ? AND family_id = ?", en, challengeID, familyID)
+		return err
+	})
+}
+
+func (s *Store) DeleteCheckinChallenge(familyID, challengeID string) error {
+	return s.db.WithTx(func(tx *Tx) error {
+		var exists int
+		if err := tx.QueryRow("SELECT 1 FROM checkin_challenges WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+			exists = r.Int(0)
+			return nil
+		}, challengeID, familyID); err != nil || exists == 0 {
+			return ErrNotFound
+		}
+		// 若孩子佩戴了该挑战颁发的徽章，先卸下引用
+		_, _ = tx.Exec(`
+			UPDATE children SET equipped_badge_id = ''
+			WHERE family_id = ? AND equipped_badge_id IN (
+				SELECT id FROM child_challenges WHERE challenge_id = ?
+			)
+		`, familyID, challengeID)
+		_, err := tx.Exec("DELETE FROM checkin_challenges WHERE id = ? AND family_id = ?", challengeID, familyID)
+		return err
+	})
+}
+
+func (s *Store) GetChildChallenges(familyID, childID, todayStr string) (map[string]any, error) {
+	available := make([]ChildChallengeDTO, 0)
+	active := make([]ChildChallengeDTO, 0)
+	badges := make([]ChildChallengeDTO, 0)
+	var equippedID string
+
+	err := s.db.WithTx(func(tx *Tx) error {
+		if err := tx.QueryRow("SELECT COALESCE(equipped_badge_id, '') FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+			equippedID = strings.TrimSpace(r.String(0))
+			return nil
+		}, childID, familyID); err != nil {
+			return ErrNotFound
+		}
+		s.syncChildChallengesLocked(tx, childID, todayStr)
+
+		todayCheckedTasks := make(map[string]bool)
+		_ = tx.Query("SELECT DISTINCT task_id FROM checkin_logs WHERE child_id = ? AND checkin_date = ? AND COALESCE(log_type, 'checkin') = 'checkin'", func(r SQLiteRow) error {
+			todayCheckedTasks[r.String(0)] = true
+			return nil
+		}, childID, todayStr)
+
+		claimedByChallengeID := make(map[string]ChildChallengeDTO)
+		_ = tx.Query(`
+			SELECT cc.id, cc.challenge_id, ch.task_id, ch.task_label, ch.title, ch.target_days,
+			       ch.badge_name, ch.badge_emoji, ch.bonus_xp, ch.bonus_coupons,
+			       cc.status, cc.claimed_date, cc.current_streak, cc.last_checkin_date, cc.completed_date, cc.completed_at
+			FROM child_challenges cc
+			JOIN checkin_challenges ch ON ch.id = cc.challenge_id
+			WHERE cc.child_id = ? AND cc.family_id = ?
+			ORDER BY cc.completed_at DESC, cc.created_at DESC
+		`, func(r SQLiteRow) error {
+			id := r.String(0)
+			taskID := r.String(2)
+			status := r.String(10)
+			dto := ChildChallengeDTO{
+				ID:              id,
+				ChallengeID:     r.String(1),
+				TaskID:          taskID,
+				TaskLabel:       r.String(3),
+				Title:           r.String(4),
+				TargetDays:      r.Int(5),
+				BadgeName:       r.String(6),
+				BadgeEmoji:      r.String(7),
+				BonusXP:         r.Int(8),
+				BonusCoupons:    r.Int(9),
+				Status:          status,
+				ClaimedDate:     r.String(11),
+				CurrentStreak:   r.Int(12),
+				LastCheckinDate: r.String(13),
+				TodayChecked:    todayCheckedTasks[taskID],
+				CompletedDate:   r.String(14),
+				CompletedAt:     r.Int64(15),
+				Equipped:        id == equippedID && status == "completed",
+			}
+			claimedByChallengeID[dto.ChallengeID] = dto
+			if status == "completed" {
+				badges = append(badges, dto)
+			} else {
+				active = append(active, dto)
+			}
+			return nil
+		}, childID, familyID)
+
+		_ = tx.Query(`
+			SELECT id, task_id, task_label, title, target_days, badge_name, badge_emoji,
+			       bonus_xp, bonus_coupons, scope, target_child_ids_json
+			FROM checkin_challenges
+			WHERE family_id = ? AND enabled = 1
+			ORDER BY created_at DESC
+		`, func(r SQLiteRow) error {
+			chID := r.String(0)
+			if _, alreadyClaimed := claimedByChallengeID[chID]; alreadyClaimed {
+				return nil
+			}
+			scope := r.String(9)
+			targetIDs := parseTargetChildIDsJSON(r.String(10))
+			if !challengeAppliesToChild(scope, targetIDs, childID) {
+				return nil
+			}
+			taskID := r.String(1)
+			available = append(available, ChildChallengeDTO{
+				ChallengeID:  chID,
+				TaskID:       taskID,
+				TaskLabel:    r.String(2),
+				Title:        r.String(3),
+				TargetDays:   r.Int(4),
+				BadgeName:    r.String(5),
+				BadgeEmoji:   r.String(6),
+				BonusXP:      r.Int(7),
+				BonusCoupons: r.Int(8),
+				Status:       "available",
+				TodayChecked: todayCheckedTasks[taskID],
+			})
+			return nil
+		}, familyID)
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"available":         available,
+		"active":            active,
+		"badges":            badges,
+		"equipped_badge_id": equippedID,
+	}, nil
+}
+
+func (s *Store) ClaimChildChallenge(familyID, childID, challengeID, todayStr string) (*ChildChallengeDTO, *ChildStateDTO, error) {
+	var claimed *ChildChallengeDTO
+	var st *ChildStateDTO
+	err := s.db.WithTx(func(tx *Tx) error {
+		if err := tx.QueryRow("SELECT 1 FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+			return nil
+		}, childID, familyID); err != nil {
+			return ErrNotFound
+		}
+
+		var ch CheckinChallengeDTO
+		var rawTargets string
+		if err := tx.QueryRow(`
+			SELECT id, task_id, task_label, title, target_days, badge_name, badge_emoji,
+			       bonus_xp, bonus_coupons, scope, target_child_ids_json, enabled
+			FROM checkin_challenges
+			WHERE id = ? AND family_id = ?
+		`, func(r SQLiteRow) error {
+			ch = CheckinChallengeDTO{
+				ID:           r.String(0),
+				FamilyID:     familyID,
+				TaskID:       r.String(1),
+				TaskLabel:    r.String(2),
+				Title:        r.String(3),
+				TargetDays:   clampInt(r.Int(4), 1, 365),
+				BadgeName:    r.String(5),
+				BadgeEmoji:   r.String(6),
+				BonusXP:      clampInt(r.Int(7), 0, 200),
+				BonusCoupons: clampInt(r.Int(8), 0, 20),
+				Scope:        r.String(9),
+				Enabled:      r.Int(11) != 0,
+			}
+			rawTargets = r.String(10)
+			return nil
+		}, challengeID, familyID); err != nil {
+			return errors.New("挑战不存在")
+		}
+		if !ch.Enabled {
+			return errors.New("该挑战已暂停领取")
+		}
+		if !challengeAppliesToChild(ch.Scope, parseTargetChildIDsJSON(rawTargets), childID) {
+			return errors.New("该挑战暂未分配给你")
+		}
+
+		var exists int
+		_ = tx.QueryRow("SELECT 1 FROM child_challenges WHERE challenge_id = ? AND child_id = ?", func(r SQLiteRow) error {
+			exists = r.Int(0)
+			return nil
+		}, challengeID, childID)
+		if exists == 1 {
+			return errors.New("你已经领取过这项挑战啦")
+		}
+
+		// 若领取当天该任务已打过卡，当天立即算作第 1 天
+		var todayDone int
+		_ = tx.QueryRow(
+			"SELECT 1 FROM checkin_logs WHERE child_id = ? AND task_id = ? AND checkin_date = ? AND COALESCE(log_type, 'checkin') = 'checkin' LIMIT 1",
+			func(r SQLiteRow) error {
+				todayDone = r.Int(0)
+				return nil
+			}, childID, ch.TaskID, todayStr,
+		)
+		initStreak := 0
+		lastDate := ""
+		if todayDone == 1 {
+			initStreak = 1
+			lastDate = todayStr
+		}
+
+		ccID := GenID("cc_")
+		now := nowMs()
+		if _, err := tx.Exec(
+			`INSERT INTO child_challenges
+			 (id, family_id, challenge_id, child_id, status, claimed_date, current_streak, last_checkin_date, completed_at, completed_date, created_at)
+			 VALUES (?, ?, ?, ?, 'active', ?, ?, ?, 0, '', ?)`,
+			ccID, familyID, challengeID, childID, todayStr, initStreak, lastDate, now,
+		); err != nil {
+			return err
+		}
+
+		status := "active"
+		compDate := ""
+		if initStreak >= ch.TargetDays {
+			s.completeChildChallengeLocked(tx, ccID, childID, todayStr, ch.BonusXP, ch.BonusCoupons)
+			status = "completed"
+			compDate = todayStr
+		}
+
+		claimed = &ChildChallengeDTO{
+			ID:              ccID,
+			ChallengeID:     ch.ID,
+			TaskID:          ch.TaskID,
+			TaskLabel:       ch.TaskLabel,
+			Title:           ch.Title,
+			TargetDays:      ch.TargetDays,
+			BadgeName:       ch.BadgeName,
+			BadgeEmoji:      ch.BadgeEmoji,
+			BonusXP:         ch.BonusXP,
+			BonusCoupons:    ch.BonusCoupons,
+			Status:          status,
+			ClaimedDate:     todayStr,
+			CurrentStreak:   initStreak,
+			LastCheckinDate: lastDate,
+			TodayChecked:    todayDone == 1,
+			CompletedDate:   compDate,
+		}
+		var e error
+		st, e = s.getChildStateLocked(tx, familyID, childID, todayStr)
+		return e
+	})
+	return claimed, st, err
+}
+
+func (s *Store) EquipChildBadge(familyID, childID, badgeID, todayStr string) (*ChildStateDTO, error) {
+	cleanID := strings.TrimSpace(badgeID)
+	var st *ChildStateDTO
+	err := s.db.WithTx(func(tx *Tx) error {
+		if err := tx.QueryRow("SELECT 1 FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+			return nil
+		}, childID, familyID); err != nil {
+			return ErrNotFound
+		}
+		if cleanID != "" {
+			if b := s.loadEquippedBadgeLocked(tx, childID, cleanID); b == nil {
+				return errors.New("尚未获得该徽章，无法佩戴")
+			}
+		}
+		if _, err := tx.Exec("UPDATE children SET equipped_badge_id = ? WHERE id = ? AND family_id = ?", cleanID, childID, familyID); err != nil {
+			return err
+		}
+		var e error
+		st, e = s.getChildStateLocked(tx, familyID, childID, todayStr)
+		return e
+	})
+	return st, err
 }
