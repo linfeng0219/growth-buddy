@@ -1415,3 +1415,65 @@ func (c *GeminiClient) SuggestChallengeBadges(
 	}
 	return out, true
 }
+
+type AIHealthSummaryResult struct {
+	Summary     string `json:"summary"`
+	Disclaimer  string `json:"disclaimer"`
+	AIGenerated bool   `json:"ai_generated"`
+	Model       string `json:"model,omitempty"`
+	LatencyMs   int64  `json:"latency_ms,omitempty"`
+}
+
+const healthDisclaimerText = "温馨提示：以上健康数据整理与生活参考仅供家庭日常观察，不构成任何医疗诊断或用药建议；如身体不适或多次测量异常，请及时前往正规医院就诊。"
+
+func (c *GeminiClient) SummarizeHealthTrends(
+	ctx context.Context,
+	cfg AISettings,
+	memberName, memberDesc, rangeLabel, summaryText, recordsText string,
+) *AIHealthSummaryResult {
+	fallbackSummary := fmt.Sprintf("已为您汇总「%s」（%s）的健康记录趋势：\n%s\n建议保持规律作息、均衡饮食，并按固定时段与姿势持续记录以便对比变化。", memberName, rangeLabel, nonEmpty(summaryText, "暂未查到足够对比记录。"))
+	if !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
+		return &AIHealthSummaryResult{
+			Summary:     fallbackSummary,
+			Disclaimer:  healthDisclaimerText,
+			AIGenerated: false,
+		}
+	}
+	prompt := fmt.Sprintf(`请用温柔、清晰、通俗的中文，为家庭成员总结以下近期健康记录趋势与日常养护小贴士：
+成员：%s（%s）
+时间范围：%s
+最新指标概览：
+%s
+
+近期测量明细：
+%s
+
+要求：
+1. 控制在 120~200 字内，分段清晰；
+2. 严禁下任何医学诊断结论，也不要推荐具体药物剂量；只做客观数值变化回顾，并给 1~2 条饮食/睡眠/复测习惯小建议。`,
+		nonEmpty(memberName, "家人"), nonEmpty(memberDesc, "家庭成员"), nonEmpty(rangeLabel, "近期"), nonEmpty(summaryText, "暂无"), nonEmpty(recordsText, "暂无"))
+
+	raw, lat, err := c.completeWithTemp(
+		ctx,
+		cfg,
+		"你是温柔严谨的家庭健康生活记录助手，仅对家庭日常测量趋势做生活化文字小结，不做疾病诊断或医疗处方。",
+		prompt,
+		"",
+		450,
+		0.5,
+	)
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return &AIHealthSummaryResult{
+			Summary:     fallbackSummary,
+			Disclaimer:  healthDisclaimerText,
+			AIGenerated: false,
+		}
+	}
+	return &AIHealthSummaryResult{
+		Summary:     strings.TrimSpace(raw),
+		Disclaimer:  healthDisclaimerText,
+		AIGenerated: true,
+		Model:       cfg.Model,
+		LatencyMs:   lat,
+	}
+}

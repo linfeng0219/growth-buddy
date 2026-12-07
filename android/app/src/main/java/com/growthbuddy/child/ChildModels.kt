@@ -39,6 +39,7 @@ data class ChildInfo(
     val age: Int = 7,
     val quizDifficulty: String = "normal",
     val discoverModules: List<String> = GrowthMeta.DEFAULT_DISCOVER_MODULES,
+    val healthMetrics: List<String> = HealthMeta.DEFAULT_CHILD_METRICS,
     val maxOwnedGroups: Int = 3,
     val unreadLetters: Int = 0,
     val unreadChat: Int = 0,
@@ -164,7 +165,7 @@ data class ChildState(
 )
 
 object GrowthMeta {
-    val DEFAULT_DISCOVER_MODULES = listOf("focus", "adventure", "dex", "rope_jump", "timetable", "challenges")
+    val DEFAULT_DISCOVER_MODULES = listOf("focus", "adventure", "dex", "rope_jump", "timetable", "challenges", "health")
 
     fun normalizeMinDifficulty(raw: String?): String = when (raw?.trim()?.lowercase()) {
         "easy", "normal", "hard" -> raw.trim().lowercase()
@@ -463,6 +464,11 @@ object GrowthMeta {
                     } else {
                         DEFAULT_DISCOVER_MODULES
                     }
+                },
+                healthMetrics = if (childObj.has("health_metrics") && !childObj.isNull("health_metrics")) {
+                    HealthMeta.parseMetricsArray(childObj.optJSONArray("health_metrics"))
+                } else {
+                    HealthMeta.DEFAULT_CHILD_METRICS
                 },
                 unreadLetters = childObj.optInt("unread_letters", 0),
                 maxOwnedGroups = childObj.optInt("max_owned_groups", 3).coerceIn(0, 20),

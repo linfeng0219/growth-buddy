@@ -1625,3 +1625,181 @@ func TestAdventureTaskBadgeTiersAndInlineChallengeState(t *testing.T) {
 		t.Fatalf("expected equipped silver badge, got %+v", eqBadge)
 	}
 }
+
+func TestFamilyHealthRecordsPermissionsBmiAndMetricsConfig(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+
+	// 1. 注册家庭：创始家长默认 health_role=editor
+	st, reg := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName": "健康守护家", "displayName": "妈妈", "username": "h_mom", "password": "pass1234",
+		"childName": "安安", "childUsername": "h_kid", "childPassword": "pass1234",
+	})
+	if st != 201 {
+		t.Fatalf("register failed: %d %+v", st, reg)
+	}
+	momTok := reg["token"].(string)
+	momID := reg["parent"].(map[string]any)["id"].(string)
+	kidID := reg["firstChildId"].(string)
+	if reg["parent"].(map[string]any)["health_role"] != "editor" {
+		t.Fatalf("expected founding parent health_role=editor, got %+v", reg["parent"])
+	}
+
+	// 2. 添加「仅查看」家长（爷爷）：只能查看全家人，在健康模块只能记录与修改本人数据
+	st, gpRes := doJSON(t, ts, "POST", "/api/parent/parents", momTok, map[string]any{
+		"username": "h_grandpa", "displayName": "爷爷", "password": "pass1234", "health_role": "viewer",
+	})
+	if st != 201 || gpRes["health_role"] != "viewer" {
+		t.Fatalf("add viewer parent failed: %d %+v", st, gpRes)
+	}
+	gpID := gpRes["id"].(string)
+
+	st, gpLogin := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{"username": "h_grandpa", "password": "pass1234"})
+	if st != 200 || gpLogin["parent"].(map[string]any)["health_role"] != "viewer" {
+		t.Fatalf("viewer login failed: %d %+v", st, gpLogin)
+	}
+	gpTok := gpLogin["token"].(string)
+
+	st, kLogin := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{"username": "h_kid", "password": "pass1234"})
+	if st != 200 {
+		t.Fatalf("kid login failed: %d", st)
+	}
+	kidTok := kLogin["token"].(string)
+
+	// 不能把唯一一位 editor 降级成 viewer
+	st, _ = doJSON(t, ts, "PATCH", "/api/parent/parents/"+momID, momTok, map[string]any{"health_role": "viewer"})
+	if st != 400 {
+		t.Fatalf("expected 400 when downgrading last editor, got %d", st)
+	}
+
+	// 3. 只读家长（爷爷）不可创建任务、不可给别人录健康数据、不可自行提权，但可记录与修改本人血压/血糖！
+	st, _ = doJSON(t, ts, "POST", "/api/parent/tasks", gpTok, map[string]any{"label": "违规任务", "pts": 2})
+	if st != 403 {
+		t.Fatalf("expected 403 for viewer creating task, got %d", st)
+	}
+	st, _ = doJSON(t, ts, "PATCH", "/api/parent/parents/"+gpID, gpTok, map[string]any{"health_role": "editor"})
+	if st != 403 {
+		t.Fatalf("expected 403 for viewer self-escalating role, got %d", st)
+	}
+	st, _ = doJSON(t, ts, "POST", "/api/parent/health/records", gpTok, map[string]any{
+		"member_type": "child", "member_id": kidID, "metric_type": "height", "val1": 130.0,
+		"measured_date": "2026-12-07", "measured_time": "08:00",
+	})
+	if st != 403 {
+		t.Fatalf("expected 403 for viewer adding child health record, got %d", st)
+	}
+
+	st, gpSelfRec := doJSON(t, ts, "POST", "/api/parent/health/records", gpTok, map[string]any{
+		"member_type": "parent", "member_id": gpID, "metric_type": "blood_pressure",
+		"val1": 128, "val2": 82, "val3": 74, "context_tag": "静息",
+		"measured_date": "2026-12-07", "measured_time": "08:10",
+	})
+	if st != 201 {
+		t.Fatalf("expected viewer able to log own BP, got %d %+v", st, gpSelfRec)
+	}
+	gpRecID := gpSelfRec["record"].(map[string]any)["id"].(string)
+	st, _ = doJSON(t, ts, "PATCH", "/api/parent/health/records/"+gpRecID, gpTok, map[string]any{"val1": 124, "val2": 80})
+	if st != 200 {
+		t.Fatalf("expected viewer able to edit own BP record, got %d", st)
+	}
+
+	// 4. 默认儿童端禁止直接记录血压/血糖，仅开放身高/体重/体温/视力，且自动算 BMI
+	st, _ = doJSON(t, ts, "POST", "/api/child/health/records", kidTok, map[string]any{
+		"metric_type": "blood_pressure", "val1": 100, "val2": 65, "measured_date": "2026-12-07",
+	})
+	if st != 403 {
+		t.Fatalf("expected 403 when child tries BP before parent enables it, got %d", st)
+	}
+
+	st, hRes := doJSON(t, ts, "POST", "/api/child/health/records", kidTok, map[string]any{
+		"metric_type": "height", "val1": 130.0, "measured_date": "2026-12-07", "measured_time": "08:00",
+	})
+	if st != 201 {
+		t.Fatalf("child record height failed: %d %+v", st, hRes)
+	}
+	st, wRes := doJSON(t, ts, "POST", "/api/child/health/records", kidTok, map[string]any{
+		"metric_type": "weight", "val1": 27.0, "measured_date": "2026-12-07", "measured_time": "08:05",
+	})
+	if st != 201 {
+		t.Fatalf("child record weight failed: %d %+v", st, wRes)
+	}
+	st, kHealth := doJSON(t, ts, "GET", "/api/child/health?range=30d", kidTok, nil)
+	if st != 200 {
+		t.Fatalf("child get health failed: %d", st)
+	}
+	bmiObj, ok := kHealth["bmi"].(map[string]any)
+	if !ok || int(bmiObj["bmi"].(float64)*10+0.5) != 160 {
+		t.Fatalf("expected child BMI 16.0 (27 / 1.3^2), got %+v", kHealth["bmi"])
+	}
+	if len(kHealth["bmi_series"].([]any)) != 1 {
+		t.Fatalf("expected 1 bmi_series point, got %+v", kHealth["bmi_series"])
+	}
+
+	// 爷爷（viewer）可以查看安安的健康记录与 BMI，且 can_edit=false
+	st, gpViewKid := doJSON(t, ts, "GET", "/api/parent/health?memberType=child&memberId="+kidID+"&range=30d", gpTok, nil)
+	if st != 200 {
+		t.Fatalf("viewer get child health failed: %d %+v", st, gpViewKid)
+	}
+	if gpViewKid["selected_member"].(map[string]any)["can_edit"] != false || len(gpViewKid["records"].([]any)) != 2 {
+		t.Fatalf("expected viewer to see kid's 2 records with can_edit=false, got %+v", gpViewKid)
+	}
+
+	// 5. 妈妈（editor）为自己记录一条私密血糖 + 为安安记录体温 + 给安安开启血压/血糖配置
+	st, momPriv := doJSON(t, ts, "POST", "/api/parent/health/records", momTok, map[string]any{
+		"member_type": "parent", "member_id": momID, "metric_type": "blood_sugar",
+		"val1": 5.3, "context_tag": "空腹", "measured_date": "2026-12-07", "private_only": true,
+	})
+	if st != 201 {
+		t.Fatalf("mom private sugar failed: %d %+v", st, momPriv)
+	}
+	// 爷爷看不到妈妈标记 private_only 的记录
+	st, gpViewMom := doJSON(t, ts, "GET", "/api/parent/health?memberType=parent&memberId="+momID+"&range=30d", gpTok, nil)
+	if st != 200 || len(gpViewMom["records"].([]any)) != 0 {
+		t.Fatalf("expected private_only record hidden from co-parent, got %+v", gpViewMom)
+	}
+	// 妈妈本人能看到爷爷的非私密血压记录，且因妈妈是 editor 所以 can_edit=true
+	st, momViewGp := doJSON(t, ts, "GET", "/api/parent/health?memberType=parent&memberId="+gpID+"&range=30d", momTok, nil)
+	if st != 200 || len(momViewGp["records"].([]any)) != 1 || momViewGp["selected_member"].(map[string]any)["can_edit"] != true {
+		t.Fatalf("expected editor to see & edit grandpa's BP record, got %+v", momViewGp)
+	}
+
+	// 妈妈代安安录体温 -> 安安自己无权删除妈妈录的记录，但有权删除自己录的记录
+	st, momKidTemp := doJSON(t, ts, "POST", "/api/parent/health/records", momTok, map[string]any{
+		"member_type": "child", "member_id": kidID, "metric_type": "temperature",
+		"val1": 37.8, "context_tag": "耳温", "status_tag": "发热观察", "measured_date": "2026-12-07",
+	})
+	if st != 201 {
+		t.Fatalf("mom add kid temp failed: %d %+v", st, momKidTemp)
+	}
+	momKidTempID := momKidTemp["record"].(map[string]any)["id"].(string)
+	st, _ = doJSON(t, ts, "DELETE", "/api/child/health/records/"+momKidTempID, kidTok, nil)
+	if st != 403 {
+		t.Fatalf("expected child cannot delete parent-recorded entry, got %d", st)
+	}
+	kidHeightID := hRes["record"].(map[string]any)["id"].(string)
+	st, _ = doJSON(t, ts, "DELETE", "/api/child/health/records/"+kidHeightID, kidTok, nil)
+	if st != 200 {
+		t.Fatalf("expected child can delete own height entry, got %d", st)
+	}
+
+	// 妈妈给安安开放血糖后，安安可以正常记录餐后血糖
+	st, _ = doJSON(t, ts, "PATCH", "/api/parent/children/"+kidID, momTok, map[string]any{
+		"health_metrics": []string{"height", "weight", "temperature", "vision", "blood_sugar"},
+	})
+	if st != 200 {
+		t.Fatalf("enable child blood_sugar failed: %d", st)
+	}
+	st, kidSugar := doJSON(t, ts, "POST", "/api/child/health/records", kidTok, map[string]any{
+		"metric_type": "blood_sugar", "val1": 6.4, "context_tag": "餐后2小时", "measured_date": "2026-12-07",
+	})
+	if st != 201 {
+		t.Fatalf("child blood_sugar after enable failed: %d %+v", st, kidSugar)
+	}
+
+	// AI 健康小结返回带免责声明的摘要
+	st, aiSum := doJSON(t, ts, "POST", "/api/parent/health/ai-summary", momTok, map[string]any{
+		"memberType": "child", "memberId": kidID, "range": "30d",
+	})
+	if st != 200 || aiSum["summary"] == "" || aiSum["disclaimer"] == "" {
+		t.Fatalf("expected health ai-summary response with disclaimer, got %d %+v", st, aiSum)
+	}
+}

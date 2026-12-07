@@ -183,6 +183,7 @@ func (s *Store) initSchema() error {
 			display_name TEXT NOT NULL,
 			password_hash TEXT NOT NULL,
 			password_plain TEXT NOT NULL DEFAULT '',
+			health_role TEXT NOT NULL DEFAULT 'editor',
 			created_at INTEGER NOT NULL
 		);
 
@@ -200,6 +201,7 @@ func (s *Store) initSchema() error {
 			muted INTEGER NOT NULL DEFAULT 0,
 			age INTEGER NOT NULL DEFAULT 7,
 			quiz_difficulty TEXT NOT NULL DEFAULT 'normal',
+			health_metrics TEXT NOT NULL DEFAULT '',
 			max_owned_groups INTEGER NOT NULL DEFAULT 3,
 			adventure_win_date TEXT NOT NULL DEFAULT '',
 			adventure_win_xp INTEGER NOT NULL DEFAULT 0,
@@ -511,6 +513,32 @@ func (s *Store) initSchema() error {
 			UNIQUE(challenge_id, child_id)
 		);
 		CREATE INDEX IF NOT EXISTS idx_child_challenges_kid ON child_challenges(child_id, status);
+
+		CREATE TABLE IF NOT EXISTS health_records (
+			id TEXT PRIMARY KEY,
+			family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+			member_type TEXT NOT NULL,
+			member_id TEXT NOT NULL,
+			metric_type TEXT NOT NULL,
+			val1 REAL NOT NULL,
+			val2 REAL,
+			val3 REAL,
+			unit TEXT NOT NULL DEFAULT '',
+			context_tag TEXT NOT NULL DEFAULT '',
+			status_tag TEXT NOT NULL DEFAULT '',
+			measured_date TEXT NOT NULL,
+			measured_time TEXT NOT NULL DEFAULT '08:00',
+			measured_at INTEGER NOT NULL,
+			note TEXT NOT NULL DEFAULT '',
+			photo_data TEXT NOT NULL DEFAULT '',
+			private_only INTEGER NOT NULL DEFAULT 0,
+			recorded_by_type TEXT NOT NULL,
+			recorded_by_id TEXT NOT NULL,
+			recorded_by_name TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_health_records_fam_member_time ON health_records(family_id, member_type, member_id, measured_at DESC);
 	`
 	if err := s.db.ExecRaw(ddl); err != nil {
 		return err
@@ -523,6 +551,7 @@ func (s *Store) initSchema() error {
 		{"parents", "avatar_updated_at", "avatar_updated_at INTEGER NOT NULL DEFAULT 0"},
 		{"parents", "friend_code", "friend_code TEXT NOT NULL DEFAULT ''"},
 		{"parents", "last_seen_at", "last_seen_at INTEGER NOT NULL DEFAULT 0"},
+		{"parents", "health_role", "health_role TEXT NOT NULL DEFAULT 'editor'"},
 		{"children", "username", "username TEXT NOT NULL DEFAULT ''"},
 		{"children", "password_hash", "password_hash TEXT NOT NULL DEFAULT ''"},
 		{"children", "password_plain", "password_plain TEXT NOT NULL DEFAULT ''"},
@@ -534,6 +563,7 @@ func (s *Store) initSchema() error {
 		{"children", "age", "age INTEGER NOT NULL DEFAULT 7"},
 		{"children", "quiz_difficulty", "quiz_difficulty TEXT NOT NULL DEFAULT 'normal'"},
 		{"children", "discover_modules", "discover_modules TEXT NOT NULL DEFAULT ''"},
+		{"children", "health_metrics", "health_metrics TEXT NOT NULL DEFAULT ''"},
 		{"children", "max_owned_groups", "max_owned_groups INTEGER NOT NULL DEFAULT 3"},
 		{"children", "adventure_win_date", "adventure_win_date TEXT NOT NULL DEFAULT ''"},
 		{"children", "adventure_win_xp", "adventure_win_xp INTEGER NOT NULL DEFAULT 0"},
@@ -1052,6 +1082,7 @@ type ParentDTO struct {
 	DisplayName string `json:"display_name"`
 	AvatarIdx   int    `json:"avatar_idx"`
 	AvatarURL   string `json:"avatar_url"`
+	HealthRole  string `json:"health_role"`
 	CreatedAt   int64  `json:"created_at,omitempty"`
 }
 
@@ -1156,6 +1187,7 @@ type ChildSummaryDTO struct {
 	Age                 int               `json:"age"`
 	QuizDifficulty      string            `json:"quiz_difficulty"`
 	DiscoverModules     []string          `json:"discover_modules"`
+	HealthMetrics       []string          `json:"health_metrics"`
 	MaxOwnedGroups      int               `json:"max_owned_groups"`
 	UnreadLetters       int               `json:"unread_letters"`
 	UnreadChat          int               `json:"unread_chat"`
@@ -1275,7 +1307,7 @@ func (s *Store) RegisterFamily(in RegisterFamilyInput) (*RegisterFamilyResult, e
 			return err
 		}
 		if _, err := tx.Exec(
-			"INSERT INTO parents (id, family_id, username, display_name, password_hash, password_plain, friend_code, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+			"INSERT INTO parents (id, family_id, username, display_name, password_hash, password_plain, health_role, friend_code, created_at) VALUES (?, ?, ?, ?, ?, ?, 'editor', ?, ?)",
 			parentID, familyID, cleanUser, displayName, HashPassword(in.Password), in.Password, s.uniqueFriendCodeLocked(tx), now,
 		); err != nil {
 			return err
@@ -1310,7 +1342,7 @@ func (s *Store) RegisterFamily(in RegisterFamilyInput) (*RegisterFamilyResult, e
 
 		result = &RegisterFamilyResult{
 			Family:       FamilyDTO{ID: familyID, Name: fName, FamilyCode: familyCode},
-			Parent:       ParentDTO{ID: parentID, Username: cleanUser, DisplayName: displayName, FamilyID: familyID},
+			Parent:       ParentDTO{ID: parentID, Username: cleanUser, DisplayName: displayName, FamilyID: familyID, HealthRole: "editor"},
 			FirstChildID: childID,
 		}
 		return nil
@@ -1361,7 +1393,7 @@ func (s *Store) VerifyParentLogin(username, password string) (*ParentDTO, *Famil
 	var fam FamilyDTO
 	var hash string
 	err := s.db.WithLock(func(tx *Tx) error {
-		if err := tx.QueryRow("SELECT id, family_id, username, display_name, password_hash, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at FROM parents WHERE username = ?", func(r SQLiteRow) error {
+		if err := tx.QueryRow("SELECT id, family_id, username, display_name, password_hash, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, COALESCE(health_role, 'editor') FROM parents WHERE username = ?", func(r SQLiteRow) error {
 			pid := r.String(0)
 			p = ParentDTO{
 				ID:          pid,
@@ -1370,6 +1402,7 @@ func (s *Store) VerifyParentLogin(username, password string) (*ParentDTO, *Famil
 				DisplayName: r.String(3),
 				AvatarIdx:   clampAvatarIdx(r.Int(5)),
 				AvatarURL:   avatarURL("parent", pid, r.Int(6) != 0, r.Int64(7)),
+				HealthRole:  NormalizeParentHealthRole(r.String(8)),
 			}
 			hash = r.String(4)
 			return nil
@@ -1583,7 +1616,7 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 	var child ChildSummaryDTO
 	var equippedBadgeID string
 	err := tx.QueryRow(`
-		SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, xp, coupons, muted, pin, age, quiz_difficulty, adventure_win_date, adventure_win_xp, COALESCE(adventure_win_counts, '{}'), COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3), COALESCE(equipped_badge_id, '')
+		SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, xp, coupons, muted, pin, age, quiz_difficulty, adventure_win_date, adventure_win_xp, COALESCE(adventure_win_counts, '{}'), COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3), COALESCE(equipped_badge_id, ''), COALESCE(health_metrics, '')
 		FROM children WHERE id = ? AND family_id = ?
 	`, func(r SQLiteRow) error {
 		cid := r.String(0)
@@ -1609,6 +1642,7 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 			Age:                 NormalizeAge(r.Int(9)),
 			QuizDifficulty:      NormalizeDifficulty(r.String(10)),
 			DiscoverModules:     parseDiscoverModulesJSON(r.String(14)),
+			HealthMetrics:       parseChildHealthMetricsJSON(r.String(17)),
 			MaxOwnedGroups:      NormalizeMaxOwnedGroups(r.Int(15)),
 			AdventureXPToday:    advXP,
 			AdventureXPLimit:    DailyAdventureXPLimit,
@@ -3057,7 +3091,7 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 			return err
 		}
 		var parent ParentDTO
-		_ = tx.QueryRow("SELECT id, username, display_name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at FROM parents WHERE id = ?", func(r SQLiteRow) error {
+		_ = tx.QueryRow("SELECT id, username, display_name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, COALESCE(health_role, 'editor') FROM parents WHERE id = ?", func(r SQLiteRow) error {
 			pid := r.String(0)
 			parent = ParentDTO{
 				ID:          pid,
@@ -3065,12 +3099,13 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 				DisplayName: r.String(2),
 				AvatarIdx:   clampAvatarIdx(r.Int(3)),
 				AvatarURL:   avatarURL("parent", pid, r.Int(4) != 0, r.Int64(5)),
+				HealthRole:  NormalizeParentHealthRole(r.String(6)),
 			}
 			return nil
 		}, parentID)
 
 		parents := make([]ParentDTO, 0)
-		_ = tx.Query("SELECT id, username, display_name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, created_at FROM parents WHERE family_id = ? ORDER BY created_at ASC", func(r SQLiteRow) error {
+		_ = tx.Query("SELECT id, username, display_name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, COALESCE(health_role, 'editor'), created_at FROM parents WHERE family_id = ? ORDER BY created_at ASC", func(r SQLiteRow) error {
 			pid := r.String(0)
 			parents = append(parents, ParentDTO{
 				ID:          pid,
@@ -3078,16 +3113,17 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 				DisplayName: r.String(2),
 				AvatarIdx:   clampAvatarIdx(r.Int(3)),
 				AvatarURL:   avatarURL("parent", pid, r.Int(4) != 0, r.Int64(5)),
-				CreatedAt:   r.Int64(6),
+				HealthRole:  NormalizeParentHealthRole(r.String(6)),
+				CreatedAt:   r.Int64(7),
 			})
 			return nil
 		}, familyID)
 
 		type rawKid struct {
-			id, name, username, passHash, pin, quizDiff, discoverRaw string
-			avatarIdx, xp, coupons, age, maxOwnedGroups              int
-			hasAvatarData                                            bool
-			avatarUpdatedAt                                          int64
+			id, name, username, passHash, pin, quizDiff, discoverRaw, healthRaw string
+			avatarIdx, xp, coupons, age, maxOwnedGroups                         int
+			hasAvatarData                                                       bool
+			avatarUpdatedAt                                                     int64
 		}
 		kidIDs := make([]string, 0)
 		_ = tx.Query("SELECT id FROM children WHERE family_id = ? ORDER BY created_at ASC", func(r SQLiteRow) error {
@@ -3098,7 +3134,7 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 			s.syncChildHealthLocked(tx, kidID, todayStr)
 		}
 		rawKids := make([]rawKid, 0)
-		_ = tx.Query("SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, username, password_hash, pin, xp, coupons, age, quiz_difficulty, COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3) FROM children WHERE family_id = ? ORDER BY created_at ASC", func(r SQLiteRow) error {
+		_ = tx.Query("SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, username, password_hash, pin, xp, coupons, age, quiz_difficulty, COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3), COALESCE(health_metrics, '') FROM children WHERE family_id = ? ORDER BY created_at ASC", func(r SQLiteRow) error {
 			rawKids = append(rawKids, rawKid{
 				id: r.String(0), name: r.String(1), avatarIdx: clampAvatarIdx(r.Int(2)),
 				hasAvatarData: r.Int(3) != 0, avatarUpdatedAt: r.Int64(4),
@@ -3106,6 +3142,7 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 				xp: r.Int(8), coupons: r.Int(9),
 				age: NormalizeAge(r.Int(10)), quizDiff: NormalizeDifficulty(r.String(11)),
 				discoverRaw: r.String(12), maxOwnedGroups: NormalizeMaxOwnedGroups(r.Int(13)),
+				healthRaw: r.String(14),
 			})
 			return nil
 		}, familyID)
@@ -3183,6 +3220,7 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 				"age":               c.age,
 				"quiz_difficulty":   c.quizDiff,
 				"discover_modules":  parseDiscoverModulesJSON(c.discoverRaw),
+				"health_metrics":    parseChildHealthMetricsJSON(c.healthRaw),
 				"max_owned_groups":  c.maxOwnedGroups,
 				"active_companion":  activeSp,
 				"tasks":             myTasks,
@@ -3272,9 +3310,10 @@ type UpdateParentInput struct {
 	Password    *string
 	AvatarIdx   *int
 	AvatarData  *string
+	HealthRole  *string
 }
 
-func (s *Store) AddParent(familyID, username, displayName, password string, avatarIdx int) (*ParentDTO, error) {
+func (s *Store) AddParent(familyID, username, displayName, password string, avatarIdx int, healthRole string) (*ParentDTO, error) {
 	cleanUser := strings.ToLower(strings.TrimSpace(username))
 	if len([]rune(cleanUser)) < 3 {
 		return nil, errors.New("账号至少 3 个字符")
@@ -3288,6 +3327,7 @@ func (s *Store) AddParent(familyID, username, displayName, password string, avat
 	}
 	disp = truncateRunes(disp, 16)
 	avIdx := clampAvatarIdx(avatarIdx)
+	role := NormalizeParentHealthRole(healthRole)
 	var out *ParentDTO
 	err := s.db.WithTx(func(tx *Tx) error {
 		var dup string
@@ -3300,18 +3340,18 @@ func (s *Store) AddParent(familyID, username, displayName, password string, avat
 		id := GenID("par_")
 		ts := nowMs()
 		if _, err := tx.Exec(
-			"INSERT INTO parents (id, family_id, username, display_name, password_hash, password_plain, avatar_idx, friend_code, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			id, familyID, cleanUser, disp, HashPassword(password), password, avIdx, s.uniqueFriendCodeLocked(tx), ts,
+			"INSERT INTO parents (id, family_id, username, display_name, password_hash, password_plain, avatar_idx, health_role, friend_code, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			id, familyID, cleanUser, disp, HashPassword(password), password, avIdx, role, s.uniqueFriendCodeLocked(tx), ts,
 		); err != nil {
 			return err
 		}
-		out = &ParentDTO{ID: id, Username: cleanUser, DisplayName: disp, AvatarIdx: avIdx, CreatedAt: ts}
+		out = &ParentDTO{ID: id, Username: cleanUser, DisplayName: disp, AvatarIdx: avIdx, HealthRole: role, CreatedAt: ts}
 		return nil
 	})
 	return out, err
 }
 
-func (s *Store) UpdateParent(familyID, parentID string, in UpdateParentInput) (*ParentDTO, error) {
+func (s *Store) UpdateParent(familyID, operatorParentID, parentID string, in UpdateParentInput) (*ParentDTO, error) {
 	var cleanData string
 	var setData bool
 	if in.AvatarData != nil {
@@ -3324,11 +3364,15 @@ func (s *Store) UpdateParent(familyID, parentID string, in UpdateParentInput) (*
 	}
 	var out *ParentDTO
 	err := s.db.WithTx(func(tx *Tx) error {
-		var curUser, curDisp, curHash, curPlain, curData string
+		opRole := s.getParentHealthRoleLocked(tx, familyID, operatorParentID)
+		if opRole != "editor" && parentID != operatorParentID {
+			return fmt.Errorf("%w: 仅可编辑权限家长可修改其他家庭家长档案", ErrForbidden)
+		}
+		var curUser, curDisp, curHash, curPlain, curData, curRole string
 		var curIdx int
 		var updatedAt, createdAt int64
 		if err := tx.QueryRow(
-			"SELECT username, display_name, password_hash, password_plain, avatar_idx, avatar_data, avatar_updated_at, created_at FROM parents WHERE id = ? AND family_id = ?",
+			"SELECT username, display_name, password_hash, password_plain, avatar_idx, avatar_data, avatar_updated_at, COALESCE(health_role, 'editor'), created_at FROM parents WHERE id = ? AND family_id = ?",
 			func(r SQLiteRow) error {
 				curUser = r.String(0)
 				curDisp = r.String(1)
@@ -3337,11 +3381,32 @@ func (s *Store) UpdateParent(familyID, parentID string, in UpdateParentInput) (*
 				curIdx = clampAvatarIdx(r.Int(4))
 				curData = r.String(5)
 				updatedAt = r.Int64(6)
-				createdAt = r.Int64(7)
+				curRole = NormalizeParentHealthRole(r.String(7))
+				createdAt = r.Int64(8)
 				return nil
 			}, parentID, familyID,
 		); err != nil {
 			return ErrNotFound
+		}
+		if in.HealthRole != nil {
+			nextRole := NormalizeParentHealthRole(*in.HealthRole)
+			if opRole != "editor" && nextRole != curRole {
+				return fmt.Errorf("%w: 当前为只读查看家长，不能自行修改权限等级", ErrForbidden)
+			}
+			if curRole == "editor" && nextRole != "editor" {
+				var otherEditors int
+				_ = tx.QueryRow(
+					"SELECT COUNT(*) FROM parents WHERE family_id = ? AND id != ? AND COALESCE(health_role, 'editor') = 'editor'",
+					func(r SQLiteRow) error {
+						otherEditors = r.Int(0)
+						return nil
+					}, familyID, parentID,
+				)
+				if otherEditors < 1 {
+					return errors.New("家庭至少需要保留 1 位「可编辑修改」的家长账号")
+				}
+			}
+			curRole = nextRole
 		}
 		if in.Username != nil {
 			u := strings.ToLower(strings.TrimSpace(*in.Username))
@@ -3381,8 +3446,8 @@ func (s *Store) UpdateParent(familyID, parentID string, in UpdateParentInput) (*
 			updatedAt = nowMs()
 		}
 		if _, err := tx.Exec(
-			"UPDATE parents SET username = ?, display_name = ?, password_hash = ?, password_plain = ?, avatar_idx = ?, avatar_data = ?, avatar_updated_at = ? WHERE id = ? AND family_id = ?",
-			curUser, curDisp, curHash, curPlain, curIdx, curData, updatedAt, parentID, familyID,
+			"UPDATE parents SET username = ?, display_name = ?, password_hash = ?, password_plain = ?, avatar_idx = ?, avatar_data = ?, avatar_updated_at = ?, health_role = ? WHERE id = ? AND family_id = ?",
+			curUser, curDisp, curHash, curPlain, curIdx, curData, updatedAt, curRole, parentID, familyID,
 		); err != nil {
 			return err
 		}
@@ -3392,6 +3457,7 @@ func (s *Store) UpdateParent(familyID, parentID string, in UpdateParentInput) (*
 			DisplayName: curDisp,
 			AvatarIdx:   curIdx,
 			AvatarURL:   avatarURL("parent", parentID, curData != "", updatedAt),
+			HealthRole:  curRole,
 			CreatedAt:   createdAt,
 		}
 		return nil
@@ -3404,6 +3470,9 @@ func (s *Store) DeleteParent(familyID, operatorParentID, targetParentID string) 
 		return errors.New("不能移除当前正在登录的家长账号")
 	}
 	return s.db.WithTx(func(tx *Tx) error {
+		if s.getParentHealthRoleLocked(tx, familyID, operatorParentID) != "editor" {
+			return fmt.Errorf("%w: 仅可编辑权限家长可移除其他家长账号", ErrForbidden)
+		}
 		var exists int
 		if err := tx.QueryRow("SELECT 1 FROM parents WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
 			exists = r.Int(0)
@@ -3483,7 +3552,7 @@ func (s *Store) CreateChild(familyID, name string, avatarIdx int, pin, username,
 		); err != nil {
 			return err
 		}
-		res = map[string]any{"id": id, "name": cleanName, "username": cleanUser, "age": normAge, "quiz_difficulty": normDiff, "discover_modules": append([]string(nil), DefaultDiscoverModules...), "max_owned_groups": DefaultMaxOwnedGroups}
+		res = map[string]any{"id": id, "name": cleanName, "username": cleanUser, "age": normAge, "quiz_difficulty": normDiff, "discover_modules": append([]string(nil), DefaultDiscoverModules...), "health_metrics": append([]string(nil), DefaultChildHealthMetrics...), "max_owned_groups": DefaultMaxOwnedGroups}
 		return nil
 	})
 	return res, err
@@ -3501,16 +3570,17 @@ type UpdateChildInput struct {
 	Age             *int      `json:"age"`
 	QuizDifficulty  *string   `json:"quiz_difficulty"`
 	DiscoverModules *[]string `json:"discover_modules"`
+	HealthMetrics   *[]string `json:"health_metrics"`
 	MaxOwnedGroups  *int      `json:"max_owned_groups"`
 	XP              *int      `json:"xp"`
 	Coupons         *int      `json:"coupons"`
 }
 
 func (s *Store) updateChildLocked(tx *Tx, familyID, childID string, in UpdateChildInput) (map[string]any, error) {
-	var curName, curUser, curPassHash, curPassPlain, curPin, curAvatarData, curDiff, curDiscoverRaw string
+	var curName, curUser, curPassHash, curPassPlain, curPin, curAvatarData, curDiff, curDiscoverRaw, curHealthRaw string
 	var curAvatar, curAge, curMaxGroups int
 	var curAvatarUpdated int64
-	if err := tx.QueryRow("SELECT name, avatar_idx, avatar_data, avatar_updated_at, username, password_hash, password_plain, pin, age, quiz_difficulty, COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3) FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+	if err := tx.QueryRow("SELECT name, avatar_idx, avatar_data, avatar_updated_at, username, password_hash, password_plain, pin, age, quiz_difficulty, COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3), COALESCE(health_metrics, '') FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
 		curName = r.String(0)
 		curAvatar = clampAvatarIdx(r.Int(1))
 		curAvatarData = r.String(2)
@@ -3523,6 +3593,7 @@ func (s *Store) updateChildLocked(tx *Tx, familyID, childID string, in UpdateChi
 		curDiff = NormalizeDifficulty(r.String(9))
 		curDiscoverRaw = r.String(10)
 		curMaxGroups = NormalizeMaxOwnedGroups(r.Int(11))
+		curHealthRaw = r.String(12)
 		return nil
 	}, childID, familyID); err != nil {
 		return nil, ErrNotFound
@@ -3612,13 +3683,16 @@ func (s *Store) updateChildLocked(tx *Tx, familyID, childID string, in UpdateChi
 	if in.DiscoverModules != nil {
 		curDiscoverRaw = encodeDiscoverModulesJSON(*in.DiscoverModules)
 	}
+	if in.HealthMetrics != nil {
+		curHealthRaw = encodeChildHealthMetricsJSON(*in.HealthMetrics)
+	}
 	if in.MaxOwnedGroups != nil {
 		curMaxGroups = NormalizeMaxOwnedGroups(*in.MaxOwnedGroups)
 	}
 
 	if _, err := tx.Exec(
-		"UPDATE children SET name = ?, avatar_idx = ?, avatar_data = ?, avatar_updated_at = ?, username = ?, password_hash = ?, password_plain = ?, pin = ?, age = ?, quiz_difficulty = ?, discover_modules = ?, max_owned_groups = ? WHERE id = ? AND family_id = ?",
-		curName, curAvatar, curAvatarData, curAvatarUpdated, curUser, curPassHash, curPassPlain, curPin, curAge, curDiff, curDiscoverRaw, curMaxGroups, childID, familyID,
+		"UPDATE children SET name = ?, avatar_idx = ?, avatar_data = ?, avatar_updated_at = ?, username = ?, password_hash = ?, password_plain = ?, pin = ?, age = ?, quiz_difficulty = ?, discover_modules = ?, health_metrics = ?, max_owned_groups = ? WHERE id = ? AND family_id = ?",
+		curName, curAvatar, curAvatarData, curAvatarUpdated, curUser, curPassHash, curPassPlain, curPin, curAge, curDiff, curDiscoverRaw, curHealthRaw, curMaxGroups, childID, familyID,
 	); err != nil {
 		return nil, err
 	}
@@ -3632,6 +3706,7 @@ func (s *Store) updateChildLocked(tx *Tx, familyID, childID string, in UpdateChi
 		"age":              curAge,
 		"quiz_difficulty":  curDiff,
 		"discover_modules": parseDiscoverModulesJSON(curDiscoverRaw),
+		"health_metrics":   parseChildHealthMetricsJSON(curHealthRaw),
 		"max_owned_groups": curMaxGroups,
 	}, nil
 }
@@ -5974,11 +6049,11 @@ func NormalizeMaxOwnedGroups(n int) int {
 	return n
 }
 
-var DefaultDiscoverModules = []string{"focus", "adventure", "dex", "rope_jump", "timetable", "challenges"}
+var DefaultDiscoverModules = []string{"focus", "adventure", "dex", "rope_jump", "timetable", "challenges", "health"}
 
 func isValidDiscoverModule(id string) bool {
 	switch id {
-	case "focus", "adventure", "dex", "rope_jump", "timetable", "challenges":
+	case "focus", "adventure", "dex", "rope_jump", "timetable", "challenges", "health":
 		return true
 	default:
 		return false

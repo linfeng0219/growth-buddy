@@ -133,6 +133,12 @@ class MainActivity : AppCompatActivity() {
         loadChildState()
     }
 
+    private val healthLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { _ ->
+        loadChildState()
+    }
+
     private val msgAudioPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -2113,6 +2119,20 @@ class MainActivity : AppCompatActivity() {
                 onOpen = {
                     sound.playPat()
                     challengesLauncher.launch(Intent(this, ChallengesActivity::class.java))
+                }
+            ),
+            DiscoverModuleSpec(
+                id = "health",
+                icon = "❤️",
+                title = "我的健康记录",
+                subtitle = "记录身高、体重、BMI、体温、视力与成长折线图",
+                bgHex = 0xFFFFF5F5.toInt(),
+                strokeHex = 0xFFFBCFE8.toInt(),
+                accentHex = 0xFFBE185D.toInt(),
+                badge = "身高 / BMI",
+                onOpen = {
+                    sound.playPat()
+                    healthLauncher.launch(Intent(this, HealthActivity::class.java))
                 }
             )
         )

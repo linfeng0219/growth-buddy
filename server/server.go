@@ -315,7 +315,7 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 	_ = json.NewEncoder(w).Encode(data)
 }
 
-func readJSONMap(r *http.Request, maxBytes int64) (map[string]any, error) {
+func readBodyLimit(r *http.Request, maxBytes int64) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = 512 * 1024
 	}
@@ -325,6 +325,14 @@ func readJSONMap(r *http.Request, maxBytes int64) (map[string]any, error) {
 	}
 	if int64(len(body)) > maxBytes {
 		return nil, errors.New("请求体过大")
+	}
+	return body, nil
+}
+
+func readJSONMap(r *http.Request, maxBytes int64) (map[string]any, error) {
+	body, err := readBodyLimit(r, maxBytes)
+	if err != nil {
+		return nil, err
 	}
 	if len(strings.TrimSpace(string(body))) == 0 {
 		return map[string]any{}, nil
@@ -693,6 +701,42 @@ func (a *AppServer) handleAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", mimeType)
 		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(raw)
+		return
+	}
+
+	if m == http.MethodGet && strings.HasPrefix(p, "/api/health-photo/") {
+		recID := strings.TrimPrefix(p, "/api/health-photo/")
+		if recID == "" || strings.Contains(recID, "/") {
+			writeJSON(w, 404, map[string]string{"error": "健康照片不存在"})
+			return
+		}
+		auth := getAuth(r)
+		if auth == nil {
+			if qTok := strings.TrimSpace(r.URL.Query().Get("token")); qTok != "" {
+				auth = VerifyToken(qTok)
+			}
+		}
+		if auth == nil || auth.FamilyID == "" {
+			writeJSON(w, 401, map[string]string{"error": "请先登录后查看健康照片"})
+			return
+		}
+		actorID := auth.ParentID
+		if auth.Role == "child" {
+			actorID = auth.ChildID
+		}
+		mimeType, raw, err := a.store.GetHealthPhoto(auth.FamilyID, auth.Role, actorID, recID)
+		if errors.Is(err, ErrForbidden) {
+			writeJSON(w, 403, map[string]string{"error": "无权限查看该健康照片"})
+			return
+		}
+		if err != nil {
+			writeJSON(w, 404, map[string]string{"error": "健康照片不存在"})
+			return
+		}
+		w.Header().Set("Content-Type", mimeType)
+		w.Header().Set("Cache-Control", "private, max-age=86400")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(raw)
 		return
@@ -1569,6 +1613,12 @@ func (a *AppServer) handleChildAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if strings.HasPrefix(p, "/api/child/health") {
+		if a.handleHealthRoutes(w, r, auth.FamilyID, "child", targetChildID, "/api/child/health") {
+			return
+		}
+	}
+
 	if strings.HasPrefix(p, "/api/child/ai/") {
 		a.handleChildAI(w, r, auth.FamilyID, targetChildID)
 		return
@@ -2147,6 +2197,11 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	m := r.Method
 
+	if isViewerRestrictedParentMutation(m, p) && a.store.GetParentHealthRole(fid, auth.ParentID) != "editor" {
+		writeJSON(w, 403, map[string]string{"error": "当前为「只读查看」家长账号，仅支持查看全家记录、消息互动及录入本人健康信息"})
+		return
+	}
+
 	if strings.HasPrefix(p, "/api/parent/ai/") {
 		a.handleParentAI(w, r, auth)
 		return
@@ -2283,6 +2338,16 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 						discoverMods = &list
 					}
 				}
+				var healthMetrics *[]string
+				if rawHM, ok := body["health_metrics"]; ok {
+					if rawArr, ok2 := rawHM.([]any); ok2 {
+						list := make([]string, 0, len(rawArr))
+						for _, item := range rawArr {
+							list = append(list, strings.TrimSpace(fmt.Sprint(item)))
+						}
+						healthMetrics = &list
+					}
+				}
 				maxGroups := mapOptInt(body, "max_owned_groups")
 				if maxGroups == nil {
 					maxGroups = mapOptInt(body, "maxOwnedGroups")
@@ -2299,6 +2364,7 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 					Age:             mapOptInt(body, "age"),
 					QuizDifficulty:  mapOptStr(body, "quiz_difficulty"),
 					DiscoverModules: discoverMods,
+					HealthMetrics:   healthMetrics,
 					MaxOwnedGroups:  maxGroups,
 				})
 				if errors.Is(err, ErrNotFound) {
@@ -2334,7 +2400,11 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
 		}
-		created, err := a.store.AddParent(fid, mapStr(body, "username"), mapStr(body, "displayName"), mapStr(body, "password"), mapInt(body, "avatar_idx", 0))
+		hRole := mapStr(body, "health_role")
+		if hRole == "" {
+			hRole = mapStr(body, "healthRole")
+		}
+		created, err := a.store.AddParent(fid, mapStr(body, "username"), mapStr(body, "displayName"), mapStr(body, "password"), mapInt(body, "avatar_idx", 0), hRole)
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
@@ -2364,13 +2434,22 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 				if disp == nil {
 					disp = mapOptStr(body, "display_name")
 				}
-				updated, err := a.store.UpdateParent(fid, pid, UpdateParentInput{
+				hRole := mapOptStr(body, "health_role")
+				if hRole == nil {
+					hRole = mapOptStr(body, "healthRole")
+				}
+				updated, err := a.store.UpdateParent(fid, auth.ParentID, pid, UpdateParentInput{
 					Username:    mapOptStr(body, "username"),
 					DisplayName: disp,
 					Password:    mapOptStr(body, "password"),
 					AvatarIdx:   avIdx,
 					AvatarData:  avData,
+					HealthRole:  hRole,
 				})
+				if errors.Is(err, ErrForbidden) {
+					writeJSON(w, 403, map[string]string{"error": strings.TrimPrefix(err.Error(), "forbidden: ")})
+					return
+				}
 				if errors.Is(err, ErrNotFound) {
 					writeJSON(w, 404, map[string]string{"error": "家长档案不存在"})
 					return
@@ -2384,6 +2463,10 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 			}
 			if m == http.MethodDelete {
 				err := a.store.DeleteParent(fid, auth.ParentID, pid)
+				if errors.Is(err, ErrForbidden) {
+					writeJSON(w, 403, map[string]string{"error": strings.TrimPrefix(err.Error(), "forbidden: ")})
+					return
+				}
 				if errors.Is(err, ErrNotFound) {
 					writeJSON(w, 404, map[string]string{"error": "家长档案不存在"})
 					return
@@ -3078,7 +3161,188 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if m == http.MethodPost && p == "/api/parent/health/ai-summary" {
+		body, _ := readJSONMap(r, 0)
+		mType := strings.TrimSpace(mapStr(body, "memberType"))
+		if mType == "" {
+			mType = strings.TrimSpace(mapStr(body, "member_type"))
+		}
+		mID := strings.TrimSpace(mapStr(body, "memberId"))
+		if mID == "" {
+			mID = strings.TrimSpace(mapStr(body, "member_id"))
+		}
+		rng := strings.TrimSpace(mapStr(body, "range"))
+		ov, err := a.store.GetHealthOverview(fid, "parent", auth.ParentID, mType, mID, "", rng)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		var sumLines []string
+		for _, k := range AllHealthMetrics {
+			if sItem := ov.Summary[k]; sItem != nil && sItem.Latest != nil {
+				l := sItem.Latest
+				valStr := fmt.Sprintf("%.1f", l.Val1)
+				if l.Val2 != nil {
+					valStr += fmt.Sprintf("/%.1f", *l.Val2)
+				}
+				spec := healthMetricSpecs[k]
+				sumLines = append(sumLines, fmt.Sprintf("- %s：%s %s（%s %s）", spec.Label, valStr, l.Unit, l.MeasuredDate, l.ContextTag))
+			}
+		}
+		if ov.BMI != nil {
+			sumLines = append(sumLines, fmt.Sprintf("- BMI：%.1f（%s）", ov.BMI.BMI, ov.BMI.Category))
+		}
+		var recLines []string
+		for i, rec := range ov.Records {
+			if i >= 18 {
+				break
+			}
+			valStr := fmt.Sprintf("%.1f", rec.Val1)
+			if rec.Val2 != nil {
+				valStr += fmt.Sprintf("/%.1f", *rec.Val2)
+			}
+			recLines = append(recLines, fmt.Sprintf("- %s %s %s：%s %s（%s）", rec.MeasuredDate, rec.MeasuredTime, healthMetricSpecs[rec.MetricType].Label, valStr, rec.Unit, rec.ContextTag))
+		}
+		roleDesc := "成人家庭成员"
+		if ov.SelectedMember.MemberType == "child" {
+			roleDesc = fmt.Sprintf("%d 岁儿童", ov.SelectedMember.Age)
+		}
+		rangeLabel := map[string]string{"30d": "近30天", "90d": "近90天", "365d": "近1年", "all": "全部"}[ov.RangeKey]
+		cfg, _ := a.store.GetAISettings()
+		res := a.gemini.SummarizeHealthTrends(
+			r.Context(), cfg,
+			ov.SelectedMember.Name, roleDesc, rangeLabel,
+			strings.Join(sumLines, "\n"),
+			strings.Join(recLines, "\n"),
+		)
+		writeJSON(w, 200, res)
+		return
+	}
+
+	if strings.HasPrefix(p, "/api/parent/health") {
+		if a.handleHealthRoutes(w, r, fid, "parent", auth.ParentID, "/api/parent/health") {
+			return
+		}
+	}
+
 	writeJSON(w, 404, map[string]string{"error": "接口不存在"})
+}
+
+func isViewerRestrictedParentMutation(m, p string) bool {
+	if m != http.MethodPost && m != http.MethodPatch && m != http.MethodPut && m != http.MethodDelete {
+		return false
+	}
+	adminPrefixes := []string{
+		"/api/parent/children",
+		"/api/parent/tasks",
+		"/api/parent/grant-egg",
+		"/api/parent/checkin",
+		"/api/parent/undo-checkin",
+		"/api/parent/species",
+		"/api/parent/task-icons",
+		"/api/parent/custom-questions",
+		"/api/parent/ai/quiz-push",
+	}
+	for _, pre := range adminPrefixes {
+		if strings.HasPrefix(p, pre) {
+			return true
+		}
+	}
+	if p == "/api/parent/parents" {
+		return true
+	}
+	if strings.HasPrefix(p, "/api/parent/challenges") && p != "/api/parent/challenges/suggest-badge" {
+		return true
+	}
+	return false
+}
+
+func writeStoreHealthErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrForbidden) {
+		writeJSON(w, 403, map[string]string{"error": strings.TrimPrefix(err.Error(), "forbidden: ")})
+		return
+	}
+	if errors.Is(err, ErrNotFound) {
+		writeJSON(w, 404, map[string]string{"error": "记录或成员不存在"})
+		return
+	}
+	writeJSON(w, 400, map[string]string{"error": err.Error()})
+}
+
+func (a *AppServer) handleHealthRoutes(w http.ResponseWriter, r *http.Request, fid, actorRole, actorID, basePrefix string) bool {
+	p := r.URL.Path
+	m := r.Method
+	if p == basePrefix && m == http.MethodGet {
+		q := r.URL.Query()
+		mType := q.Get("memberType")
+		if mType == "" {
+			mType = q.Get("member_type")
+		}
+		mID := q.Get("memberId")
+		if mID == "" {
+			mID = q.Get("member_id")
+		}
+		ov, err := a.store.GetHealthOverview(fid, actorRole, actorID, mType, mID, q.Get("metric"), q.Get("range"))
+		if err != nil {
+			writeStoreHealthErr(w, err)
+			return true
+		}
+		writeJSON(w, 200, ov)
+		return true
+	}
+	if p == basePrefix+"/records" && m == http.MethodPost {
+		var in HealthRecordInput
+		raw, err := readBodyLimit(r, 4*1024*1024)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return true
+		}
+		if err := json.Unmarshal(raw, &in); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "无效的 JSON 请求体"})
+			return true
+		}
+		res, err := a.store.CreateHealthRecord(fid, actorRole, actorID, in)
+		if err != nil {
+			writeStoreHealthErr(w, err)
+			return true
+		}
+		writeJSON(w, 201, res)
+		return true
+	}
+	recPrefix := basePrefix + "/records/"
+	if strings.HasPrefix(p, recPrefix) {
+		recID := strings.TrimPrefix(p, recPrefix)
+		if recID != "" && !strings.Contains(recID, "/") {
+			if m == http.MethodPatch {
+				var in HealthRecordInput
+				raw, err := readBodyLimit(r, 4*1024*1024)
+				if err != nil {
+					writeJSON(w, 400, map[string]string{"error": err.Error()})
+					return true
+				}
+				if err := json.Unmarshal(raw, &in); err != nil {
+					writeJSON(w, 400, map[string]string{"error": "无效的 JSON 请求体"})
+					return true
+				}
+				rec, err := a.store.UpdateHealthRecord(fid, actorRole, actorID, recID, in)
+				if err != nil {
+					writeStoreHealthErr(w, err)
+					return true
+				}
+				writeJSON(w, 200, map[string]any{"ok": true, "record": rec})
+				return true
+			}
+			if m == http.MethodDelete {
+				if err := a.store.DeleteHealthRecord(fid, actorRole, actorID, recID); err != nil {
+					writeStoreHealthErr(w, err)
+					return true
+				}
+				writeJSON(w, 200, map[string]any{"ok": true})
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (a *AppServer) handleAdminAI(w http.ResponseWriter, r *http.Request) {

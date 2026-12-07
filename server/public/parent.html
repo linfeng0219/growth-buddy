@@ -290,6 +290,7 @@
           <button data-tab="overview" class="on">👶 总览</button>
           <button data-tab="tasks">📋 任务</button>
           <button data-tab="logs">📊 记录</button>
+          <button data-tab="health">❤️ 健康</button>
           <button data-tab="family">🏡 家庭</button>
           <button data-tab="chat">💬 消息 <span id="msgUnreadBadge" style="display:none;background:#e11d48;color:#fff;font-size:11px;padding:1px 6px;border-radius:999px;margin-left:3px"></span></button>
         </nav>
@@ -678,6 +679,70 @@
       </div>
     </section>
 
+    <!-- 3.5 全家健康记录（趋势折线图 + BMI + 就医速览） -->
+    <section id="tab-health" style="display:none">
+      <div class="panel">
+        <div class="panel-head" style="flex-wrap:wrap;gap:8px;justify-content:space-between">
+          <div>
+            <h2>❤️ 家庭健康记录</h2>
+            <div id="hlthRoleBanner" style="font-size:12px;color:var(--muted);margin-top:2px">记录全家人的身高、体重、BMI、体温、视力、血压与血糖变化</div>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="sm" id="btnHealthClinicSummary">🩺 就医速览</button>
+            <button type="button" class="sm amber" id="btnHealthAiSummary">✨ AI 健康小结</button>
+            <button type="button" class="sm primary" id="btnOpenAddHealthModal">➕ 记录健康数据</button>
+          </div>
+        </div>
+        <div id="hlthMemberTabs" class="child-filter-bar" style="margin-bottom:10px"></div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+          <div id="hlthRangeTabs" class="quick-chips" style="margin:0">
+            <button type="button" class="qchip on" data-hrange="30d">近30天</button>
+            <button type="button" class="qchip" data-hrange="90d">近90天</button>
+            <button type="button" class="qchip" data-hrange="365d">近1年</button>
+            <button type="button" class="qchip" data-hrange="all">全部记录</button>
+          </div>
+          <span id="hlthMemberPermNote" style="font-size:12px;color:var(--muted)"></span>
+        </div>
+        <div id="hlthAiBox" style="display:none;background:#f4faf6;border:1px solid #cbe3d3;border-radius:12px;padding:10px 12px;margin-bottom:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+            <strong style="font-size:13px;color:var(--accent)">✨ AI 健康记录趋势小结</strong>
+            <button type="button" class="sm" id="btnCloseHlthAi">收起</button>
+          </div>
+          <div id="hlthAiBody" style="font-size:13px;line-height:1.65;color:var(--ink);white-space:pre-wrap"></div>
+          <div id="hlthAiDisclaimer" style="font-size:11.5px;color:#8a6b2d;margin-top:6px;padding-top:6px;border-top:1px dashed #d3e5d9"></div>
+        </div>
+        <div id="hlthSummaryGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:8px"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head" style="flex-wrap:wrap;gap:8px;justify-content:space-between">
+          <h2>📈 指标趋势折线图</h2>
+          <span id="hlthChartHint" style="font-size:12px;color:var(--muted)"></span>
+        </div>
+        <div id="hlthChartMetricTabs" class="child-filter-bar" style="margin-bottom:10px"></div>
+        <div id="hlthTrendWrap" style="background:#fcfaf5;border:1px solid var(--hair);border-radius:12px;padding:10px;overflow-x:auto">
+          <svg id="hlthTrendSvg" viewBox="0 0 640 220" style="width:100%;min-width:340px;height:220px;display:block"></svg>
+          <div id="hlthTrendEmpty" style="display:none;text-align:center;color:var(--muted);font-size:13px;padding:28px 10px">该时间范围内暂无此指标数据，点击右上角「➕ 记录健康数据」开始第一笔记录吧~</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head" style="flex-wrap:wrap;gap:8px;justify-content:space-between">
+          <h2>🗒️ 测量记录明细</h2>
+          <select id="hlthListFilter" style="width:auto;min-width:140px;padding:5px 10px;font-size:12.5px">
+            <option value="all">全部指标</option>
+            <option value="height">📏 身高</option>
+            <option value="weight">⚖️ 体重</option>
+            <option value="temperature">🌡️ 体温</option>
+            <option value="blood_pressure">💓 血压</option>
+            <option value="blood_sugar">🩸 血糖</option>
+            <option value="vision">👀 视力</option>
+          </select>
+        </div>
+        <div id="hlthRecordsList"></div>
+      </div>
+    </section>
+
     <!-- 4. 家庭与伙伴档案管理（孩子档案 / 家长档案 / 宠物档案） -->
     <section id="tab-family" style="display:none">
       <div class="panel">
@@ -1042,6 +1107,14 @@
         <label style="display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #e0d7c7;border-radius:8px;background:#faf7f0;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" data-ka-mod="rope_jump" checked> 🪢 跳绳挑战</label>
         <label style="display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #e0d7c7;border-radius:8px;background:#faf7f0;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" data-ka-mod="timetable" checked> 📅 课程表</label>
         <label style="display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #e0d7c7;border-radius:8px;background:#faf7f0;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" data-ka-mod="challenges" checked> 🏅 打卡挑战</label>
+        <label style="display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #e0d7c7;border-radius:8px;background:#faf7f0;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" data-ka-mod="health" checked> ❤️ 健康记录</label>
+      </div>
+    </div>
+    <div class="field" style="margin-top:6px">
+      <label>❤️ 儿童端开放敏感健康指标（身高/体重/体温/视力默认开启；血压/血糖默认关闭）</label>
+      <div id="kaHealthMetricsBox" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:4px">
+        <label style="display:flex;align-items:center;gap:6px;padding:6px 9px;border:1px solid #e0d7c7;border-radius:8px;background:#fdf8f6;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" data-ka-hm="blood_pressure"> 💓 开放「血压」</label>
+        <label style="display:flex;align-items:center;gap:6px;padding:6px 9px;border:1px solid #e0d7c7;border-radius:8px;background:#fdf8f6;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" data-ka-hm="blood_sugar"> 🩸 开放「血糖」</label>
       </div>
     </div>
     <div class="field" style="margin-top:6px">
@@ -1095,6 +1168,13 @@
       <input type="text" id="paName" maxlength="16" placeholder="输入自定义称呼" style="display:none;margin-top:6px">
     </div>
     <div class="field"><label>家长登录账号（至少3位）</label><input type="text" id="paUser" maxlength="32" placeholder="例如：baba01"></div>
+    <div class="field">
+      <label>家长账号权限</label>
+      <select id="paHealthRole">
+        <option value="editor">👑 可编辑修改（全员健康 + 家庭任务设置）</option>
+        <option value="viewer">👁️ 仅查看（可查全员数据，健康模块仅记录本人）</option>
+      </select>
+    </div>
     <div class="field"><label>重置登录密码（至少4位；不修改请留空）</label><input type="password" id="paPass" placeholder="留空表示不修改密码"></div>
     <div style="display:flex;gap:8px;margin-top:12px">
       <button class="primary" id="btnSaveParentAuth" style="flex:1">保存修改</button>
@@ -1298,11 +1378,94 @@
       <div class="field"><label>密码</label><input type="password" id="coPass" placeholder="至少4位"></div>
     </div>
     <div class="field">
+      <label>账号权限角色</label>
+      <select id="coHealthRole">
+        <option value="editor" selected>👑 可编辑修改（全员健康 + 家庭管理）</option>
+        <option value="viewer">👁️ 仅查看（查看全员记录，健康仅记本人）</option>
+      </select>
+    </div>
+    <div class="field">
       <label>选择头像</label>
       <div id="newParentAvatars" style="display:flex;gap:6px;flex-wrap:wrap"></div>
     </div>
     <button type="button" class="primary" id="btnAddParent" style="width:100%">+ 添加家长账号</button>
     <div class="msg" id="coMsg"></div>
+  </div>
+</div>
+
+<!-- 新增/编辑健康记录弹窗 -->
+<div class="modal-backdrop" id="healthRecordModal">
+  <div class="modal-card" style="text-align:left;max-width:460px;max-height:90vh;overflow-y:auto">
+    <h3 id="hrModalTitle" style="font-family:var(--serif);margin-bottom:10px">❤️ 记录健康数据</h3>
+    <div class="row2">
+      <div class="field">
+        <label>家庭成员</label>
+        <select id="hrMember"></select>
+      </div>
+      <div class="field">
+        <label>测量指标</label>
+        <select id="hrMetric">
+          <option value="height">📏 身高 (cm)</option>
+          <option value="weight">⚖️ 体重 (kg)</option>
+          <option value="temperature">🌡️ 体温 (°C)</option>
+          <option value="blood_pressure">💓 血压 (mmHg)</option>
+          <option value="blood_sugar">🩸 血糖 (mmol/L)</option>
+          <option value="vision">👀 视力</option>
+        </select>
+      </div>
+    </div>
+    <div class="row2">
+      <div class="field"><label id="hrVal1Label">数值</label><input type="number" step="0.1" id="hrVal1" placeholder="请输入数值"></div>
+      <div class="field" id="hrVal2Box" style="display:none"><label id="hrVal2Label">第二数值</label><input type="number" step="0.1" id="hrVal2" placeholder="如：80"></div>
+    </div>
+    <div class="row2">
+      <div class="field" id="hrVal3Box" style="display:none"><label>心率/脉搏 (次/分，选填)</label><input type="number" step="1" id="hrVal3" placeholder="如：75"></div>
+      <div class="field" id="hrContextBox">
+        <label id="hrContextLabel">测量场景/方式</label>
+        <select id="hrContext"></select>
+      </div>
+    </div>
+    <div class="field" id="hrStatusBox" style="display:none">
+      <label>状态/退烧备注标签（选填）</label>
+      <div class="quick-chips" id="hrStatusChips">
+        <button type="button" class="qchip" data-hstatus="常规测温">常规测温</button>
+        <button type="button" class="qchip" data-hstatus="发热观察">发热观察</button>
+        <button type="button" class="qchip" data-hstatus="已服退烧药">已服退烧药</button>
+        <button type="button" class="qchip" data-hstatus="退烧复测">退烧复测</button>
+      </div>
+      <input type="text" id="hrStatusTag" maxlength="20" placeholder="可手动填写，如：服药1小时复测" style="margin-top:6px">
+    </div>
+    <div class="row2">
+      <div class="field"><label>测量日期（支持补录历史）</label><input type="date" id="hrDate"></div>
+      <div class="field"><label>测量时间</label><input type="time" id="hrTime"></div>
+    </div>
+    <div class="field"><label>备注（选填）</label><input type="text" id="hrNote" maxlength="200" placeholder="如：早餐前测量 / 刚打完球 / 体检报告同步"></div>
+    <div class="field">
+      <label>📷 附带检查单/仪表实拍照（选填）</label>
+      <input type="file" id="hrPhotoInput" accept="image/*" style="font-size:12px">
+      <div id="hrPhotoPreview" style="margin-top:6px;display:none"></div>
+    </div>
+    <label id="hrPrivateWrap" style="display:none;align-items:center;gap:6px;font-size:12.5px;color:var(--ink-soft);margin-bottom:10px;cursor:pointer">
+      <input type="checkbox" id="hrPrivate"> 🔒 设为仅自己可见（同家庭其他成员不可看该条记录）
+    </label>
+    <div class="msg" id="hrMsg"></div>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <button type="button" class="primary" id="btnSaveHealthRecord" style="flex:1">保存记录</button>
+      <button type="button" class="ghost" id="btnCancelHealthRecord">取消</button>
+    </div>
+  </div>
+</div>
+
+<!-- 就医速览汇总弹窗 -->
+<div class="modal-backdrop" id="healthClinicModal">
+  <div class="modal-card" style="text-align:left;max-width:520px;max-height:88vh;overflow-y:auto">
+    <h3 id="hcTitle" style="font-family:var(--serif);margin-bottom:6px">🩺 就医速览汇总</h3>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:8px">方便挂号/复诊时快速向医生展示近期趋势，可一键复制纯文本。</p>
+    <pre id="hcBody" style="background:#fbf8f2;border:1px solid var(--hair);border-radius:10px;padding:10px;font-size:12.5px;line-height:1.6;white-space:pre-wrap;font-family:inherit;max-height:52vh;overflow-y:auto"></pre>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <button type="button" class="primary" id="btnCopyHealthClinic" style="flex:1">📋 一键复制文本</button>
+      <button type="button" class="ghost" id="btnCloseHealthClinic">关闭</button>
+    </div>
   </div>
 </div>
 
@@ -1653,8 +1816,12 @@
 
   function renderAll(){
     if(!data)return;
+    var isViewer=(data.parent&&data.parent.health_role==="viewer");
     $id("parentAvatarSlot").innerHTML=GBArt.avatarHtml(data.parent.avatar_idx,data.parent.avatar_url,28);
-    $id("parentGreeting").textContent=data.parent.display_name+" · 家长";
+    $id("parentGreeting").textContent=data.parent.display_name+(isViewer?" · 家长(只读)":" · 家长");
+    ["btnOpenAddChildModal","btnOpenAddParentModal","btnOpenAddSpeciesModal","btnCreateTask","btnCreateChallenge","btnAiExtractHw"].forEach(function(bid){
+      var el=$id(bid);if(el&&isViewer){el.disabled=true;el.title="只读查看账号不可修改家庭设置";}
+    });
 
     renderOverview();
     renderTasksTab();
@@ -1782,7 +1949,7 @@
   $id("etType").addEventListener("change",function(){
     syncTaskTypeUi("et",this.value);
   });
-  var mainTabOrder=["overview","tasks","logs","family","chat"];
+  var mainTabOrder=["overview","tasks","logs","health","family","chat"];
   var activeMainTab="overview";
   var activeTaskSubTab="today";
   var _tabLoadTimer=null;
@@ -1823,6 +1990,8 @@
         loadOverview();
       }else if(tg==="logs"){
         loadCheckinLogs();
+      }else if(tg==="health"){
+        loadHealthTab();
       }else if(tg==="chat"){
         if(pChatMode==="kids"){loadChildOversightOverview(true);}
         else{loadParentChatContacts(true);loadParentMailbox(true);}
@@ -2669,7 +2838,8 @@
     });
   }
   var editingKidAuthId=null;
-  var ALL_DISCOVER_MODS=["focus","adventure","dex","rope_jump","timetable","challenges"];
+  var ALL_DISCOVER_MODS=["focus","adventure","dex","rope_jump","timetable","challenges","health"];
+  var DEFAULT_CHILD_HEALTH_METRICS=["height","weight","temperature","vision"];
   function openKidAuthModal(c){
     editingKidAuthId=c.id;
     $id("kaTitle").textContent="设置 "+c.name+" 的账号与发现页配置";
@@ -2680,6 +2850,10 @@
     var enabledMods=Array.isArray(c.discover_modules)?c.discover_modules:ALL_DISCOVER_MODS;
     document.querySelectorAll("#kaDiscoverBox [data-ka-mod]").forEach(function(cb){
       cb.checked=enabledMods.indexOf(cb.getAttribute("data-ka-mod"))>=0;
+    });
+    var hmList=Array.isArray(c.health_metrics)?c.health_metrics:DEFAULT_CHILD_HEALTH_METRICS;
+    document.querySelectorAll("#kaHealthMetricsBox [data-ka-hm]").forEach(function(cb){
+      cb.checked=hmList.indexOf(cb.getAttribute("data-ka-hm"))>=0;
     });
     $id("kaMaxGroups").value=String(typeof c.max_owned_groups==="number"?c.max_owned_groups:3);
     $id("kaMsg").textContent="";
@@ -2693,6 +2867,10 @@
       document.querySelectorAll("#kaDiscoverBox [data-ka-mod]").forEach(function(cb){
         if(cb.checked) mods.push(cb.getAttribute("data-ka-mod"));
       });
+      var hMetrics=DEFAULT_CHILD_HEALTH_METRICS.slice();
+      document.querySelectorAll("#kaHealthMetricsBox [data-ka-hm]").forEach(function(cb){
+        if(cb.checked) hMetrics.push(cb.getAttribute("data-ka-hm"));
+      });
       var rawMax=parseInt($id("kaMaxGroups").value,10);
       if(isNaN(rawMax)) rawMax=3;
       rawMax=Math.max(0,Math.min(20,rawMax));
@@ -2701,6 +2879,7 @@
         age:parseInt($id("kaAge").value,10)||7,
         quiz_difficulty:$id("kaDiff").value||"normal",
         discover_modules:mods,
+        health_metrics:hMetrics,
         max_owned_groups:rawMax
       };
       var pw=$id("kaPass").value;
@@ -2822,6 +3001,9 @@
     $id("paTitle").textContent="编辑「"+(p.display_name||p.username)+"」的家长档案";
     setRolePicker("paNameSel","paName",p.display_name,"妈妈");
     $id("paUser").value=p.username||"";
+    $id("paHealthRole").value=(p.health_role==="viewer"?"viewer":"editor");
+    var amViewer=(data&&data.parent&&data.parent.health_role==="viewer");
+    $id("paHealthRole").disabled=!!amViewer;
     $id("paPass").value="";
     $id("paMsg").textContent="";
     $id("parentAuthModal").classList.add("show");
@@ -2834,6 +3016,7 @@
         displayName:readRolePicker("paNameSel","paName"),
         username:$id("paUser").value.trim()
       };
+      if(!$id("paHealthRole").disabled) payload.health_role=$id("paHealthRole").value||"editor";
       var pw=$id("paPass").value;
       if(pw!=="") payload.password=pw;
       await api("/api/parent/parents/"+editingParentAuthId,{method:"PATCH",body:JSON.stringify(payload)});
@@ -2931,16 +3114,22 @@
     var cm=$id("childManageList");cm.innerHTML="";
     data.children.forEach(function(c){
       var accTxt=c.username?("账号 @"+GBArt.esc(c.username)+(c.has_password?"":" (未设密码)")):"未设独立账号";
-      var modsLen=Array.isArray(c.discover_modules)?c.discover_modules.length:6;
+      var modsLen=Array.isArray(c.discover_modules)?c.discover_modules.length:ALL_DISCOVER_MODS.length;
       var maxGrps=(typeof c.max_owned_groups==="number"?c.max_owned_groups:3);
       var ageDiffTxt=(c.age||7)+"岁 · "+quizDiffLabel(c.quiz_difficulty)+"难度";
       var petNum=(Array.isArray(c.pets)?c.pets.length:0);
       var petTag=c.needs_starter_pet?"🥚 待选初始蛋":("🐾 宠物 "+petNum+" 只"+(c.pet_name?(" · "+GBArt.esc(c.pet_name)):""));
+      var hmExtra=[];
+      if(Array.isArray(c.health_metrics)){
+        if(c.health_metrics.indexOf("blood_pressure")>=0) hmExtra.push("血压");
+        if(c.health_metrics.indexOf("blood_sugar")>=0) hmExtra.push("血糖");
+      }
+      var hmTag=hmExtra.length?("❤️ 开放"+hmExtra.join("/")):"❤️ 常规健康项";
       var row=createPersonCard({
         avatarHtml:GBArt.avatarHtml(c.avatar_idx,c.avatar_url,40),
         name:c.name,
         badge:'<span class="tag-all">'+ageDiffTxt+'</span>',
-        tags:[accTxt,petTag,'⭐ '+c.xp+' XP','🧭 发现 '+modsLen+'/6','💬 建群上限 '+maxGrps],
+        tags:[accTxt,petTag,'⭐ '+c.xp+' XP','🧭 发现 '+modsLen+'/'+ALL_DISCOVER_MODS.length,hmTag,'💬 建群上限 '+maxGrps],
         actionsHtml:'<button type="button" class="sm set-avatar">设头像</button><button type="button" class="sm set-auth">账号/发现页</button><button type="button" class="sm set-tt">📅 课程表</button><button type="button" class="sm danger del-kid">删除</button>'
       });
       row.querySelector(".set-avatar").addEventListener("click",function(){openAvatarModal({kind:"child",child:c});});
@@ -2959,21 +3148,30 @@
     var pm=$id("parentManageList");pm.innerHTML="";
     parentsList.forEach(function(p){
       var isSelf=(data.parent&&p.id===data.parent.id);
-      var selfTag=isSelf?'<span class="tag-all">当前登录</span>':"";
+      var isViewerRole=(p.health_role==="viewer");
+      var roleTag=isViewerRole
+        ?'<span class="tag-sel" style="background:#eef2f7;color:#47596b">👁️ 仅查看(本人可记)</span>'
+        :'<span class="tag-sel" style="background:#e8f5ee;color:#2f6b4f">👑 可编辑修改</span>';
+      var selfTag=(isSelf?'<span class="tag-all">当前登录</span>':"")+" "+roleTag;
       var tags=['账号 @'+GBArt.esc(p.username)];
       if(p.created_at){
         var dt=new Date(p.created_at);
         tags.push("加入于 "+dt.getFullYear()+"-"+String(dt.getMonth()+1).padStart(2,"0")+"-"+String(dt.getDate()).padStart(2,"0"));
       }
+      var amEditor=(!data.parent||data.parent.health_role!=="viewer");
+      var canEditPar=(amEditor||isSelf);
       var row=createPersonCard({
         avatarHtml:GBArt.avatarHtml(p.avatar_idx,p.avatar_url,40),
         name:p.display_name||p.username,
         badge:selfTag,
         tags:tags,
-        actionsHtml:'<button type="button" class="sm set-p-avatar">设头像</button><button type="button" class="sm set-p-auth">称呼/改密</button>'+(isSelf?"":'<button type="button" class="sm danger del-par">移除</button>')
+        actionsHtml:'<button type="button" class="sm set-p-avatar">设头像</button>'
+          +(canEditPar?'<button type="button" class="sm set-p-auth">'+(amEditor?"权限/改密":"改称呼/密")+'</button>':"")
+          +((!isSelf&&amEditor)?'<button type="button" class="sm danger del-par">移除</button>':"")
       });
       row.querySelector(".set-p-avatar").addEventListener("click",function(){openAvatarModal({kind:"parent",parent:p});});
-      row.querySelector(".set-p-auth").addEventListener("click",function(){openParentAuthModal(p);});
+      var authBtn=row.querySelector(".set-p-auth");
+      if(authBtn) authBtn.addEventListener("click",function(){openParentAuthModal(p);});
       var dp=row.querySelector(".del-par");
       if(dp){
         dp.addEventListener("click",async function(){
@@ -3019,9 +3217,10 @@
   $id("btnCloseAddParentModal2").addEventListener("click",function(){$id("addParentModal").classList.remove("show");});
   $id("btnAddParent").addEventListener("click",async function(){
     try{
-      await api("/api/parent/parents",{method:"POST",body:JSON.stringify({username:$id("coUser").value.trim(),displayName:readRolePicker("coNameSel","coName"),password:$id("coPass").value,avatar_idx:newParentAv})});
+      await api("/api/parent/parents",{method:"POST",body:JSON.stringify({username:$id("coUser").value.trim(),displayName:readRolePicker("coNameSel","coName"),password:$id("coPass").value,avatar_idx:newParentAv,health_role:$id("coHealthRole").value||"editor"})});
       $id("coUser").value="";$id("coName").value="";$id("coPass").value="";
       $id("coNameSel").value="爸爸";$id("coName").style.display="none";
+      $id("coHealthRole").value="editor";
       $id("addParentModal").classList.remove("show");
       showToast("👨‍👩‍👧 家长档案已添加！");
       await loadOverview();
@@ -4555,8 +4754,425 @@
   $id("btnPMineBack").addEventListener("click",function(){$id("pSocialMineView").classList.remove("chat-open");});
   $id("btnPMailBack").addEventListener("click",function(){$id("pSocialMineView").classList.remove("chat-open");});
   $id("btnPKidsBack").addEventListener("click",function(){$id("pOversightShell").classList.remove("chat-open");});
-  ["addChildModal","addParentModal","addSpeciesModal","pMyCardModal","pAddFriendChoiceModal","pAddFriendModal","pCreateGroupModal","pGroupDetailModal"].forEach(function(mid){
+  ["addChildModal","addParentModal","addSpeciesModal","pMyCardModal","pAddFriendChoiceModal","pAddFriendModal","pCreateGroupModal","pGroupDetailModal","healthRecordModal","healthClinicModal"].forEach(function(mid){
     $id(mid).addEventListener("click",function(e){if(e.target===$id(mid)) $id(mid).classList.remove("show");});
+  });
+
+  /* ==================== 家庭健康记录与折线图 ==================== */
+  var HEALTH_META={
+    height:{label:"身高",icon:"📏",unit:"cm",color:"#2f6b4f",contexts:["晨起净高","日常测量","儿保/体检"],val1Label:"身高 (cm)",placeholder1:"如：132.5"},
+    weight:{label:"体重",icon:"⚖️",unit:"kg",color:"#0369a1",contexts:["晨起空腹","日常测量","睡前测量"],val1Label:"体重 (kg)",placeholder1:"如：28.4"},
+    bmi:{label:"BMI",icon:"🧮",unit:"",color:"#b45309",contexts:[]},
+    temperature:{label:"体温",icon:"🌡️",unit:"°C",color:"#dc2626",contexts:["腋温","耳温","额温","口温"],val1Label:"体温 (°C)",placeholder1:"如：36.6"},
+    blood_pressure:{label:"血压",icon:"💓",unit:"mmHg",color:"#be123c",color2:"#2563eb",contexts:["静息","晨起","睡前","运动后"],val1Label:"收缩压 / 高压 (mmHg)",val2Label:"舒张压 / 低压 (mmHg)",placeholder1:"如：118",placeholder2:"如：76"},
+    blood_sugar:{label:"血糖",icon:"🩸",unit:"mmol/L",color:"#7c3aed",contexts:["空腹","餐前","餐后1小时","餐后2小时","睡前"],val1Label:"血糖值 (mmol/L)",placeholder1:"如：5.4"},
+    vision:{label:"视力",icon:"👀",unit:"",color:"#0d9488",color2:"#7c3aed",contexts:["5分制","小数视力","验光度数(D)"],val1Label:"左眼",val2Label:"右眼",placeholder1:"如：5.0",placeholder2:"如：5.0"}
+  };
+  var hlthState={memberType:"",memberId:"",range:"30d",chartMetric:"height",listFilter:"all",overview:null,editingId:null,photoData:null};
+
+  function healthValueText(rec){
+    if(!rec)return "";
+    if(rec.metric_type==="blood_pressure"){
+      var s=rec.val1+"/"+(rec.val2!=null?rec.val2:"-")+" "+rec.unit;
+      if(rec.val3!=null&&rec.val3>0) s+=" · 心率 "+rec.val3+"次/分";
+      return s;
+    }
+    if(rec.metric_type==="vision"){
+      return "左 "+rec.val1+" / 右 "+(rec.val2!=null?rec.val2:"-");
+    }
+    return rec.val1+(rec.unit?(" "+rec.unit):"");
+  }
+  function healthRefStyle(lv){
+    if(lv==="high") return "background:#fdeaea;color:#c0392b";
+    if(lv==="low") return "background:#e8f2fc;color:#1d4ed8";
+    if(lv==="borderline") return "background:#fff4e5;color:#b8621b";
+    return "background:#e8f5ee;color:#2f6b4f";
+  }
+
+  async function loadHealthTab(){
+    try{
+      var q="?range="+encodeURIComponent(hlthState.range);
+      if(hlthState.memberType&&hlthState.memberId){
+        q+="&memberType="+encodeURIComponent(hlthState.memberType)+"&memberId="+encodeURIComponent(hlthState.memberId);
+      }
+      var ov=await api("/api/parent/health"+q);
+      hlthState.overview=ov;
+      if(ov.selected_member){
+        hlthState.memberType=ov.selected_member.member_type;
+        hlthState.memberId=ov.selected_member.id;
+      }
+      renderHealthTab();
+    }catch(e){showToast(e.message,true);}
+  }
+
+  function renderHealthTab(){
+    var ov=hlthState.overview;
+    if(!ov)return;
+    var isEditor=(ov.current_role==="editor");
+    var sel=ov.selected_member||{};
+    $id("hlthRoleBanner").innerHTML=isEditor
+      ?'<span style="color:#2f6b4f;font-weight:600">👑 可编辑管理员</span> · 可查看并记录修改所有家庭成员的健康数据'
+      :'<span style="color:#b8621b;font-weight:600">👁️ 只读观察家长</span> · 可查看全家人健康数据，当前仅支持在自己的标签页记录本人数据';
+
+    var mTabs=$id("hlthMemberTabs");mTabs.innerHTML="";
+    (ov.members||[]).forEach(function(m){
+      var b=document.createElement("button");b.type="button";
+      var active=(m.member_type===sel.member_type&&m.id===sel.id);
+      b.className="sm"+(active?" on":"");
+      var roleHint=m.member_type==="child"?"(孩子)":(m.is_self?"(我)":"");
+      b.textContent=(m.member_type==="child"?"👶 ":"👤 ")+m.name+roleHint;
+      b.addEventListener("click",function(){
+        hlthState.memberType=m.member_type;hlthState.memberId=m.id;
+        $id("hlthAiBox").style.display="none";
+        loadHealthTab();
+      });
+      mTabs.appendChild(b);
+    });
+
+    document.querySelectorAll("#hlthRangeTabs [data-hrange]").forEach(function(btn){
+      btn.classList.toggle("on",btn.getAttribute("data-hrange")===hlthState.range);
+    });
+    $id("btnOpenAddHealthModal").disabled=!sel.can_edit;
+    $id("btnOpenAddHealthModal").title=sel.can_edit?"为 "+sel.name+" 新增健康记录":"当前为只读账号，仅可在自己名下记录数据";
+    $id("hlthMemberPermNote").textContent=sel.can_edit?("正在查看「"+sel.name+"」· 可录入/修改"):("正在查看「"+sel.name+"」· 仅只读查看");
+
+    // 概览卡片
+    var sg=$id("hlthSummaryGrid");sg.innerHTML="";
+    function addSumCard(title,mainVal,sub,bg,bd){
+      var d=document.createElement("div");
+      d.style.cssText="background:"+(bg||"#fff")+";border:1px solid "+(bd||"#e7dfd1")+";border-radius:12px;padding:10px 12px";
+      d.innerHTML='<div style="font-size:12px;color:var(--muted);margin-bottom:3px">'+title+'</div>'
+        +'<div style="font-size:18px;font-weight:700;color:var(--ink)">'+mainVal+'</div>'
+        +'<div style="font-size:11.5px;color:var(--ink-soft);margin-top:3px">'+sub+'</div>';
+      sg.appendChild(d);
+    }
+    var sum=ov.summary||{};
+    ["height","weight"].forEach(function(k){
+      var s=sum[k], meta=HEALTH_META[k];
+      if(s&&s.latest){
+        var delta=(typeof s.delta_val1==="number"&&s.delta_val1!==0)?(" · 较上次 "+(s.delta_val1>0?"+":"")+s.delta_val1+meta.unit):"";
+        addSumCard(meta.icon+" "+meta.label, s.latest.val1+" "+meta.unit, s.latest.measured_date+delta);
+      }else{
+        addSumCard(meta.icon+" "+meta.label, "—", "暂无记录");
+      }
+    });
+    if(ov.bmi){
+      addSumCard("🧮 计算 BMI", String(ov.bmi.bmi), GBArt.esc(ov.bmi.category)+"（"+ov.bmi.height_cm+"cm / "+ov.bmi.weight_kg+"kg）", "#fff8eb", "#ecd3a5");
+    }else{
+      addSumCard("🧮 计算 BMI", "—", "需同时有身高和体重记录", "#fff8eb", "#ecd3a5");
+    }
+    ["temperature","blood_pressure","blood_sugar","vision"].forEach(function(k){
+      var s=sum[k], meta=HEALTH_META[k];
+      if(s&&s.latest){
+        var l=s.latest;
+        addSumCard(meta.icon+" "+meta.label, GBArt.esc(healthValueText(l)), GBArt.esc(l.measured_date+" · "+(l.context_tag||"")));
+      }else{
+        addSumCard(meta.icon+" "+meta.label, "—", "暂无记录");
+      }
+    });
+
+    // 折线图切换标签
+    var cTabs=$id("hlthChartMetricTabs");cTabs.innerHTML="";
+    ["height","weight","bmi","temperature","blood_pressure","blood_sugar","vision"].forEach(function(k){
+      var meta=HEALTH_META[k];
+      var b=document.createElement("button");b.type="button";
+      b.className="sm"+(hlthState.chartMetric===k?" on":"");
+      b.textContent=meta.icon+" "+meta.label;
+      b.addEventListener("click",function(){hlthState.chartMetric=k;renderHealthTab();});
+      cTabs.appendChild(b);
+    });
+    renderHealthSvgChart(ov, hlthState.chartMetric);
+
+    // 明细列表
+    var lf=hlthState.listFilter;
+    var listEl=$id("hlthRecordsList");listEl.innerHTML="";
+    var rows=(ov.records||[]).filter(function(r){return lf==="all"||r.metric_type===lf;});
+    if(!rows.length){
+      listEl.innerHTML='<div style="color:var(--muted);font-size:13px;padding:14px 0;text-align:center">暂无符合条件的健康记录</div>';
+      return;
+    }
+    rows.forEach(function(rec){
+      var meta=HEALTH_META[rec.metric_type]||{icon:"❤️",label:rec.metric_type};
+      var row=document.createElement("div");row.className="task-item";row.style.flexWrap="wrap";
+      var refPill=rec.ref_hint?'<span class="tag-sel" style="'+healthRefStyle(rec.ref_level)+'">'+GBArt.esc(rec.ref_hint)+'</span>':"";
+      var ctxPill=rec.context_tag?'<span class="tag-sel" style="background:#f3efe6;color:#6b6052">'+GBArt.esc(rec.context_tag)+'</span>':"";
+      var stPill=rec.status_tag?'<span class="tag-sel" style="background:#fdf2e9;color:#b8621b">'+GBArt.esc(rec.status_tag)+'</span>':"";
+      var privPill=rec.private_only?'<span class="tag-off">🔒 仅本人</span>':"";
+      var photoBtn=rec.has_photo?'<button type="button" class="sm view-hphoto">📷 照片</button>':"";
+      var opsHtml="";
+      if(rec.can_modify){
+        opsHtml='<button type="button" class="sm edit-h">编辑</button><button type="button" class="sm danger del-h">删除</button>';
+      }
+      row.innerHTML='<div class="task-meta" style="flex:1;min-width:220px">'
+        +'<span style="font-size:20px">'+meta.icon+'</span>'
+        +'<div><strong>'+meta.label+'：'+GBArt.esc(healthValueText(rec))+'</strong> '+ctxPill+stPill+refPill+privPill
+        +'<div style="font-size:12px;color:var(--muted);margin-top:3px">🕒 '+GBArt.esc(rec.measured_date+" "+rec.measured_time)+' · 由 '+GBArt.esc(rec.recorded_by_name||"家人")+' 记录'+(rec.note?(" · "+GBArt.esc(rec.note)):"")+'</div>'
+        +'</div></div>'
+        +'<div style="display:flex;gap:6px;align-items:center">'+photoBtn+opsHtml+'</div>';
+      if(rec.has_photo){
+        row.querySelector(".view-hphoto").addEventListener("click",function(){
+          openPhotoModal(rec.photo_url+"?token="+encodeURIComponent(token()), meta.label+" · "+healthValueText(rec), rec.measured_date+" "+rec.measured_time);
+        });
+      }
+      if(rec.can_modify){
+        row.querySelector(".edit-h").addEventListener("click",function(){openHealthModal(rec);});
+        row.querySelector(".del-h").addEventListener("click",async function(){
+          if(!this._arm){this._arm=true;this.textContent="确认删除？";var self=this;setTimeout(function(){self._arm=false;self.textContent="删除";},3000);return;}
+          try{await api("/api/parent/health/records/"+rec.id,{method:"DELETE"});showToast("已删除健康记录");await loadHealthTab();}
+          catch(e){showToast(e.message,true);}
+        });
+      }
+      listEl.appendChild(row);
+    });
+  }
+
+  function renderHealthSvgChart(ov, metricKey){
+    var svg=$id("hlthTrendSvg"), empty=$id("hlthTrendEmpty"), hint=$id("hlthChartHint");
+    var pts=(metricKey==="bmi")?(ov.bmi_series||[]):((ov.series&&ov.series[metricKey])||[]);
+    var meta=HEALTH_META[metricKey]||{label:metricKey,color:"#2f6b4f",unit:""};
+    hint.textContent=metricKey==="bmi"?"基于同日/最近身高体重自动计算":(pts.length?("共 "+pts.length+" 个测量点"):"");
+    if(!pts.length){
+      svg.style.display="none";empty.style.display="block";svg.innerHTML="";
+      return;
+    }
+    svg.style.display="block";empty.style.display="none";
+    var hasV2=(metricKey==="blood_pressure"||metricKey==="vision");
+    var vals=[];
+    pts.forEach(function(p){vals.push(p.val1);if(hasV2&&p.val2!=null)vals.push(p.val2);});
+    var minV=Math.min.apply(null,vals), maxV=Math.max.apply(null,vals);
+    if(metricKey==="temperature"){minV=Math.min(minV,35.8);maxV=Math.max(maxV,37.8);}
+    if(metricKey==="blood_pressure"){minV=Math.min(minV,60);maxV=Math.max(maxV,130);}
+    if(metricKey==="blood_sugar"){minV=Math.min(minV,3.5);maxV=Math.max(maxV,7.5);}
+    var span=maxV-minV;
+    if(span<0.5){minV-=1;maxV+=1;span=maxV-minV;}
+    minV-=span*0.12;maxV+=span*0.12;span=maxV-minV;
+
+    var W=640,H=220,PL=46,PR=22,PT=22,PB=34,CW=W-PL-PR,CH=H-PT-PB;
+    function xAt(i){return pts.length===1?(PL+CW/2):(PL+i*CW/(pts.length-1));}
+    function yAt(v){return PT+CH-((v-minV)/span)*CH;}
+
+    var parts=[];
+    // 参考区间色带（体温 36~37.2 / 血压 <120 & <80）
+    if(metricKey==="temperature"){
+      var yHi=Math.max(PT,yAt(37.2)), yLo=Math.min(PT+CH,yAt(36.0));
+      if(yLo>yHi) parts.push('<rect x="'+PL+'" y="'+yHi.toFixed(1)+'" width="'+CW+'" height="'+(yLo-yHi).toFixed(1)+'" fill="#dcfce7" opacity="0.55"/>');
+    }else if(metricKey==="blood_sugar"){
+      var yBsHi=Math.max(PT,yAt(6.1)), yBsLo=Math.min(PT+CH,yAt(3.9));
+      if(yBsLo>yBsHi) parts.push('<rect x="'+PL+'" y="'+yBsHi.toFixed(1)+'" width="'+CW+'" height="'+(yBsLo-yBsHi).toFixed(1)+'" fill="#dcfce7" opacity="0.5"/>');
+    }
+
+    for(var g=0;g<=3;g++){
+      var gv=minV+(span*g/3), gy=yAt(gv);
+      parts.push('<line x1="'+PL+'" y1="'+gy.toFixed(1)+'" x2="'+(W-PR)+'" y2="'+gy.toFixed(1)+'" stroke="#ebe3d5" stroke-dasharray="3,3"/>');
+      parts.push('<text x="'+(PL-6)+'" y="'+(gy+4).toFixed(1)+'" text-anchor="end" font-size="10.5" fill="#8a7e6e">'+gv.toFixed(1)+'</text>');
+    }
+    function drawLine(getter,color,dash){
+      var coords=[];
+      pts.forEach(function(p,i){
+        var v=getter(p);if(v==null)return;
+        coords.push({x:xAt(i),y:yAt(v),v:v,p:p});
+      });
+      if(!coords.length)return;
+      if(coords.length>1){
+        var dAttr=coords.map(function(c){return c.x.toFixed(1)+","+c.y.toFixed(1);}).join(" ");
+        parts.push('<polyline fill="none" stroke="'+color+'" stroke-width="2.5"'+(dash?' stroke-dasharray="5,4"':'')+' stroke-linecap="round" stroke-linejoin="round" points="'+dAttr+'"/>');
+      }
+      coords.forEach(function(c,idx){
+        parts.push('<circle cx="'+c.x.toFixed(1)+'" cy="'+c.y.toFixed(1)+'" r="4.2" fill="#fff" stroke="'+color+'" stroke-width="2.2"><title>'+GBArt.esc(c.p.measured_date+" "+c.p.measured_time+" : "+c.v+(meta.unit?" "+meta.unit:""))+'</title></circle>');
+        if(pts.length<=12||idx===0||idx===coords.length-1||idx%Math.ceil(pts.length/8)===0){
+          parts.push('<text x="'+c.x.toFixed(1)+'" y="'+(c.y-8).toFixed(1)+'" text-anchor="middle" font-size="10.5" font-weight="600" fill="'+color+'">'+c.v+'</text>');
+        }
+      });
+    }
+    drawLine(function(p){return p.val1;}, meta.color, false);
+    if(hasV2) drawLine(function(p){return p.val2;}, meta.color2||"#2563eb", true);
+
+    var step=Math.max(1,Math.ceil(pts.length/6));
+    pts.forEach(function(p,i){
+      if(i===0||i===pts.length-1||i%step===0){
+        parts.push('<text x="'+xAt(i).toFixed(1)+'" y="'+(H-10)+'" text-anchor="middle" font-size="10" fill="#8a7e6e">'+GBArt.esc((p.measured_date||"").slice(5))+'</text>');
+      }
+    });
+    if(hasV2){
+      var l1=metricKey==="blood_pressure"?"收缩压(高压)":"左眼";
+      var l2=metricKey==="blood_pressure"?"舒张压(低压)":"右眼";
+      parts.push('<text x="'+(W-PR)+'" y="14" text-anchor="end" font-size="11" fill="'+meta.color+'">● '+l1+'  </text>');
+      parts.push('<text x="'+(W-PR-92)+'" y="14" text-anchor="end" font-size="11" fill="'+(meta.color2||"#2563eb")+'">┄ '+l2+'</text>');
+    }
+    svg.innerHTML=parts.join("");
+  }
+
+  function syncHealthFormFields(){
+    var m=$id("hrMetric").value;
+    var meta=HEALTH_META[m]||HEALTH_META.height;
+    $id("hrVal1Label").textContent=meta.val1Label||meta.label;
+    $id("hrVal1").placeholder=meta.placeholder1||"";
+    var hasV2=(m==="blood_pressure"||m==="vision");
+    $id("hrVal2Box").style.display=hasV2?"block":"none";
+    if(hasV2){
+      $id("hrVal2Label").textContent=meta.val2Label||"";
+      $id("hrVal2").placeholder=meta.placeholder2||"";
+    }
+    $id("hrVal3Box").style.display=(m==="blood_pressure")?"block":"none";
+    $id("hrStatusBox").style.display=(m==="temperature")?"block":"none";
+    var ctxSel=$id("hrContext");ctxSel.innerHTML="";
+    (meta.contexts||[]).forEach(function(c){
+      var op=document.createElement("option");op.value=c;op.textContent=c;ctxSel.appendChild(op);
+    });
+    $id("hrContextBox").style.display=(meta.contexts&&meta.contexts.length)?"block":"none";
+    var selVal=$id("hrMember").value||"";
+    var isSelfPar=(data&&data.parent&&selVal==="parent:"+data.parent.id);
+    $id("hrPrivateWrap").style.display=isSelfPar?"flex":"none";
+  }
+
+  function openHealthModal(existingRec){
+    var ov=hlthState.overview;
+    if(!ov)return;
+    hlthState.editingId=existingRec?existingRec.id:null;
+    hlthState.photoData=null;
+    $id("hrModalTitle").textContent=existingRec?"✏️ 编辑健康记录":"❤️ 记录健康数据";
+    var mSel=$id("hrMember");mSel.innerHTML="";
+    (ov.members||[]).forEach(function(m){
+      if(!m.can_edit)return;
+      var op=document.createElement("option");
+      op.value=m.member_type+":"+m.id;
+      op.textContent=(m.member_type==="child"?"👶 ":"👤 ")+m.name+(m.is_self?" (我)":"");
+      mSel.appendChild(op);
+    });
+    if(existingRec){
+      mSel.value=existingRec.member_type+":"+existingRec.member_id;
+      mSel.disabled=true;
+      $id("hrMetric").value=existingRec.metric_type;
+    }else{
+      var defVal=(ov.selected_member&&ov.selected_member.can_edit)?(ov.selected_member.member_type+":"+ov.selected_member.id):(mSel.options[0]?mSel.options[0].value:"");
+      mSel.value=defVal;
+      mSel.disabled=(ov.current_role!=="editor");
+      $id("hrMetric").value=(hlthState.chartMetric&&hlthState.chartMetric!=="bmi")?hlthState.chartMetric:"height";
+    }
+    syncHealthFormFields();
+    if(existingRec){
+      $id("hrVal1").value=String(existingRec.val1);
+      $id("hrVal2").value=(existingRec.val2!=null)?String(existingRec.val2):"";
+      $id("hrVal3").value=(existingRec.val3!=null)?String(existingRec.val3):"";
+      if(existingRec.context_tag) $id("hrContext").value=existingRec.context_tag;
+      $id("hrStatusTag").value=existingRec.status_tag||"";
+      $id("hrDate").value=existingRec.measured_date||today();
+      $id("hrTime").value=existingRec.measured_time||"08:00";
+      $id("hrNote").value=existingRec.note||"";
+      $id("hrPrivate").checked=!!existingRec.private_only;
+    }else{
+      var now=new Date();
+      $id("hrVal1").value="";$id("hrVal2").value="";$id("hrVal3").value="";
+      $id("hrStatusTag").value="";$id("hrNote").value="";$id("hrPrivate").checked=false;
+      $id("hrDate").value=today();
+      $id("hrTime").value=String(now.getHours()).padStart(2,"0")+":"+String(now.getMinutes()).padStart(2,"0");
+    }
+    $id("hrPhotoInput").value="";
+    $id("hrPhotoPreview").style.display="none";$id("hrPhotoPreview").innerHTML="";
+    $id("hrMsg").textContent="";
+    $id("healthRecordModal").classList.add("show");
+  }
+
+  $id("hrMetric").addEventListener("change",syncHealthFormFields);
+  $id("hrMember").addEventListener("change",syncHealthFormFields);
+  document.querySelectorAll("#hrStatusChips [data-hstatus]").forEach(function(b){
+    b.addEventListener("click",function(){$id("hrStatusTag").value=b.getAttribute("data-hstatus");});
+  });
+  $id("hrPhotoInput").addEventListener("change",function(){
+    var f=this.files&&this.files[0];if(!f)return;
+    var rdr=new FileReader();
+    rdr.onload=function(){
+      hlthState.photoData=rdr.result;
+      $id("hrPhotoPreview").style.display="block";
+      $id("hrPhotoPreview").innerHTML='<img src="'+rdr.result+'" style="max-height:100px;border-radius:8px;border:1px solid var(--hair)">';
+    };
+    rdr.readAsDataURL(f);
+  });
+  $id("btnOpenAddHealthModal").addEventListener("click",function(){openHealthModal(null);});
+  $id("btnCancelHealthRecord").addEventListener("click",function(){$id("healthRecordModal").classList.remove("show");});
+  $id("btnSaveHealthRecord").addEventListener("click",async function(){
+    try{
+      var mv=($id("hrMember").value||"").split(":");
+      var mType=mv[0], mID=mv[1];
+      var metric=$id("hrMetric").value;
+      var v1=parseFloat($id("hrVal1").value);
+      if(isNaN(v1)) throw new Error("请填写有效数值");
+      var v2raw=parseFloat($id("hrVal2").value), v3raw=parseFloat($id("hrVal3").value);
+      var payload={
+        member_type:mType,
+        member_id:mID,
+        metric_type:metric,
+        val1:v1,
+        context_tag:$id("hrContextBox").style.display==="none"?"":$id("hrContext").value,
+        status_tag:metric==="temperature"?$id("hrStatusTag").value.trim():"",
+        measured_date:$id("hrDate").value||today(),
+        measured_time:$id("hrTime").value||"08:00",
+        note:$id("hrNote").value.trim(),
+        private_only:($id("hrPrivateWrap").style.display!=="none")&&$id("hrPrivate").checked
+      };
+      if(metric==="blood_pressure"||metric==="vision"){
+        if(isNaN(v2raw)) throw new Error("请填写完整两项数值");
+        payload.val2=v2raw;
+      }
+      if(metric==="blood_pressure"&&!isNaN(v3raw)&&v3raw>0) payload.val3=v3raw;
+      if(hlthState.photoData) payload.photo_data=hlthState.photoData;
+
+      if(hlthState.editingId){
+        await api("/api/parent/health/records/"+hlthState.editingId,{method:"PATCH",body:JSON.stringify(payload)});
+        showToast("健康记录已更新");
+      }else{
+        await api("/api/parent/health/records",{method:"POST",body:JSON.stringify(payload)});
+        showToast("健康记录已保存");
+      }
+      $id("healthRecordModal").classList.remove("show");
+      hlthState.chartMetric=metric;
+      await loadHealthTab();
+    }catch(e){note("hrMsg",e.message,true);}
+  });
+  document.querySelectorAll("#hlthRangeTabs [data-hrange]").forEach(function(b){
+    b.addEventListener("click",function(){hlthState.range=b.getAttribute("data-hrange");loadHealthTab();});
+  });
+  $id("hlthListFilter").addEventListener("change",function(){hlthState.listFilter=this.value;renderHealthTab();});
+  $id("btnCloseHlthAi").addEventListener("click",function(){$id("hlthAiBox").style.display="none";});
+  $id("btnHealthAiSummary").addEventListener("click",async function(){
+    if(!hlthState.overview||!hlthState.overview.selected_member)return;
+    var btn=this;btn.disabled=true;btn.textContent="✨ 分析中...";
+    try{
+      var r=await api("/api/parent/health/ai-summary",{
+        method:"POST",
+        body:JSON.stringify({memberType:hlthState.memberType,memberId:hlthState.memberId,range:hlthState.range})
+      });
+      $id("hlthAiBody").textContent=r.summary||"";
+      $id("hlthAiDisclaimer").textContent=r.disclaimer||"仅供参考，非医疗诊断。";
+      $id("hlthAiBox").style.display="block";
+    }catch(e){showToast(e.message,true);}
+    finally{btn.disabled=false;btn.textContent="✨ AI 健康小结";}
+  });
+  $id("btnHealthClinicSummary").addEventListener("click",function(){
+    var ov=hlthState.overview;if(!ov||!ov.selected_member)return;
+    var sel=ov.selected_member;
+    var lines=["【家庭健康就医速览】","成员："+sel.name+(sel.member_type==="child"?("（"+sel.age+"岁儿童）"):""),"时间范围："+({ "30d":"近30天","90d":"近90天","365d":"近1年","all":"全部记录"}[ov.range]||ov.range)];
+    lines.push("","一、最新核心指标：");
+    ["height","weight","temperature","blood_pressure","blood_sugar","vision"].forEach(function(k){
+      var s=(ov.summary||{})[k];
+      if(s&&s.latest) lines.push("- "+HEALTH_META[k].label+"："+healthValueText(s.latest)+"（"+s.latest.measured_date+" "+s.latest.measured_time+" "+s.latest.context_tag+"）");
+    });
+    if(ov.bmi) lines.push("- 计算 BMI："+ov.bmi.bmi+"（"+ov.bmi.category+"）");
+    lines.push("","二、近期测量时间线（最多近20条）：");
+    (ov.records||[]).slice(0,20).forEach(function(r){
+      lines.push("- "+r.measured_date+" "+r.measured_time+" | "+HEALTH_META[r.metric_type].label+"："+healthValueText(r)+" ["+(r.context_tag||"-")+(r.status_tag?("/"+r.status_tag):"")+"]"+(r.note?(" 备注:"+r.note):""));
+    });
+    lines.push("","※ 家庭日常手工测量留痕，仅供参考，请结合临床检查综合判断。");
+    $id("hcTitle").textContent="🩺 "+sel.name+" · 就医速览汇总";
+    $id("hcBody").textContent=lines.join("\n");
+    $id("healthClinicModal").classList.add("show");
+  });
+  $id("btnCloseHealthClinic").addEventListener("click",function(){$id("healthClinicModal").classList.remove("show");});
+  $id("btnCopyHealthClinic").addEventListener("click",async function(){
+    try{
+      await navigator.clipboard.writeText($id("hcBody").textContent||"");
+      showToast("已复制到剪贴板，可粘贴发送或就诊展示");
+    }catch(e){showToast("请长按上方文本框手动复制",true);}
   });
 
   chatPollTimer=setInterval(function(){
@@ -4590,6 +5206,7 @@
     if(!token()) return;
     await loadOverview();
     if(activeMainTab==="logs") await loadCheckinLogs();
+    else if(activeMainTab==="health") await loadHealthTab();
     else if(activeMainTab==="chat"){
       if(pChatMode==="kids") await loadChildOversightOverview(true);
       else{await loadParentChatContacts(true);await loadParentMailbox(true);}
