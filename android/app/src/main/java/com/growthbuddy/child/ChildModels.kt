@@ -28,6 +28,7 @@ data class ChildInfo(
     val age: Int = 7,
     val quizDifficulty: String = "normal",
     val discoverModules: List<String> = GrowthMeta.DEFAULT_DISCOVER_MODULES,
+    val maxOwnedGroups: Int = 3,
     val unreadLetters: Int = 0,
     val unreadChat: Int = 0,
     val pendingFriendRequests: Int = 0,
@@ -361,6 +362,7 @@ object GrowthMeta {
                     }
                 },
                 unreadLetters = childObj.optInt("unread_letters", 0),
+                maxOwnedGroups = childObj.optInt("max_owned_groups", 3).coerceIn(0, 20),
                 unreadChat = childObj.optInt("unread_chat", 0),
                 pendingFriendRequests = childObj.optInt("pending_friend_requests", 0),
                 adventureXpToday = childObj.optInt("adventure_xp_today", 0),

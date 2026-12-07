@@ -200,6 +200,7 @@ func (s *Store) initSchema() error {
 			muted INTEGER NOT NULL DEFAULT 0,
 			age INTEGER NOT NULL DEFAULT 7,
 			quiz_difficulty TEXT NOT NULL DEFAULT 'normal',
+			max_owned_groups INTEGER NOT NULL DEFAULT 3,
 			adventure_win_date TEXT NOT NULL DEFAULT '',
 			adventure_win_xp INTEGER NOT NULL DEFAULT 0,
 			created_at INTEGER NOT NULL
@@ -481,6 +482,7 @@ func (s *Store) initSchema() error {
 		{"children", "age", "age INTEGER NOT NULL DEFAULT 7"},
 		{"children", "quiz_difficulty", "quiz_difficulty TEXT NOT NULL DEFAULT 'normal'"},
 		{"children", "discover_modules", "discover_modules TEXT NOT NULL DEFAULT ''"},
+		{"children", "max_owned_groups", "max_owned_groups INTEGER NOT NULL DEFAULT 3"},
 		{"children", "adventure_win_date", "adventure_win_date TEXT NOT NULL DEFAULT ''"},
 		{"children", "adventure_win_xp", "adventure_win_xp INTEGER NOT NULL DEFAULT 0"},
 		{"children", "friend_code", "friend_code TEXT NOT NULL DEFAULT ''"},
@@ -1079,6 +1081,7 @@ type ChildSummaryDTO struct {
 	Age              int      `json:"age"`
 	QuizDifficulty   string   `json:"quiz_difficulty"`
 	DiscoverModules  []string `json:"discover_modules"`
+	MaxOwnedGroups   int      `json:"max_owned_groups"`
 	UnreadLetters    int      `json:"unread_letters"`
 	UnreadChat       int      `json:"unread_chat"`
 	PendingFriends   int      `json:"pending_friend_requests"`
@@ -1434,7 +1437,7 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 	s.syncChildHealthLocked(tx, childID, todayStr)
 	var child ChildSummaryDTO
 	err := tx.QueryRow(`
-		SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, xp, coupons, muted, pin, age, quiz_difficulty, adventure_win_date, adventure_win_xp, COALESCE(discover_modules, '')
+		SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, xp, coupons, muted, pin, age, quiz_difficulty, adventure_win_date, adventure_win_xp, COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3)
 		FROM children WHERE id = ? AND family_id = ?
 	`, func(r SQLiteRow) error {
 		cid := r.String(0)
@@ -1457,6 +1460,7 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 			Age:              NormalizeAge(r.Int(9)),
 			QuizDifficulty:   NormalizeDifficulty(r.String(10)),
 			DiscoverModules:  parseDiscoverModulesJSON(r.String(13)),
+			MaxOwnedGroups:   NormalizeMaxOwnedGroups(r.Int(14)),
 			AdventureXPToday: advXP,
 			AdventureXPLimit: DailyAdventureXPLimit,
 		}
@@ -2666,7 +2670,7 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 
 		type rawKid struct {
 			id, name, username, passHash, pin, quizDiff, discoverRaw string
-			avatarIdx, xp, coupons, age                              int
+			avatarIdx, xp, coupons, age, maxOwnedGroups              int
 			hasAvatarData                                            bool
 			avatarUpdatedAt                                          int64
 		}
@@ -2679,14 +2683,14 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 			s.syncChildHealthLocked(tx, kidID, todayStr)
 		}
 		rawKids := make([]rawKid, 0)
-		_ = tx.Query("SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, username, password_hash, pin, xp, coupons, age, quiz_difficulty, COALESCE(discover_modules, '') FROM children WHERE family_id = ? ORDER BY created_at ASC", func(r SQLiteRow) error {
+		_ = tx.Query("SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, username, password_hash, pin, xp, coupons, age, quiz_difficulty, COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3) FROM children WHERE family_id = ? ORDER BY created_at ASC", func(r SQLiteRow) error {
 			rawKids = append(rawKids, rawKid{
 				id: r.String(0), name: r.String(1), avatarIdx: clampAvatarIdx(r.Int(2)),
 				hasAvatarData: r.Int(3) != 0, avatarUpdatedAt: r.Int64(4),
 				username: r.String(5), passHash: r.String(6), pin: r.String(7),
 				xp: r.Int(8), coupons: r.Int(9),
 				age: NormalizeAge(r.Int(10)), quizDiff: NormalizeDifficulty(r.String(11)),
-				discoverRaw: r.String(12),
+				discoverRaw: r.String(12), maxOwnedGroups: NormalizeMaxOwnedGroups(r.Int(13)),
 			})
 			return nil
 		}, familyID)
@@ -2760,6 +2764,7 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 				"age":               c.age,
 				"quiz_difficulty":   c.quizDiff,
 				"discover_modules":  parseDiscoverModulesJSON(c.discoverRaw),
+				"max_owned_groups":  c.maxOwnedGroups,
 				"active_companion":  activeSp,
 				"tasks":             myTasks,
 				"today_done_ids":    todayDone,
@@ -3052,7 +3057,7 @@ func (s *Store) CreateChild(familyID, name string, avatarIdx int, pin, username,
 		); err != nil {
 			return err
 		}
-		res = map[string]any{"id": id, "name": cleanName, "username": cleanUser, "age": normAge, "quiz_difficulty": normDiff, "discover_modules": append([]string(nil), DefaultDiscoverModules...)}
+		res = map[string]any{"id": id, "name": cleanName, "username": cleanUser, "age": normAge, "quiz_difficulty": normDiff, "discover_modules": append([]string(nil), DefaultDiscoverModules...), "max_owned_groups": DefaultMaxOwnedGroups}
 		return nil
 	})
 	return res, err
@@ -3070,15 +3075,16 @@ type UpdateChildInput struct {
 	Age             *int      `json:"age"`
 	QuizDifficulty  *string   `json:"quiz_difficulty"`
 	DiscoverModules *[]string `json:"discover_modules"`
+	MaxOwnedGroups  *int      `json:"max_owned_groups"`
 	XP              *int      `json:"xp"`
 	Coupons         *int      `json:"coupons"`
 }
 
 func (s *Store) updateChildLocked(tx *Tx, familyID, childID string, in UpdateChildInput) (map[string]any, error) {
 	var curName, curUser, curPassHash, curPassPlain, curPin, curAvatarData, curDiff, curDiscoverRaw string
-	var curAvatar, curAge int
+	var curAvatar, curAge, curMaxGroups int
 	var curAvatarUpdated int64
-	if err := tx.QueryRow("SELECT name, avatar_idx, avatar_data, avatar_updated_at, username, password_hash, password_plain, pin, age, quiz_difficulty, COALESCE(discover_modules, '') FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+	if err := tx.QueryRow("SELECT name, avatar_idx, avatar_data, avatar_updated_at, username, password_hash, password_plain, pin, age, quiz_difficulty, COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3) FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
 		curName = r.String(0)
 		curAvatar = clampAvatarIdx(r.Int(1))
 		curAvatarData = r.String(2)
@@ -3090,6 +3096,7 @@ func (s *Store) updateChildLocked(tx *Tx, familyID, childID string, in UpdateChi
 		curAge = NormalizeAge(r.Int(8))
 		curDiff = NormalizeDifficulty(r.String(9))
 		curDiscoverRaw = r.String(10)
+		curMaxGroups = NormalizeMaxOwnedGroups(r.Int(11))
 		return nil
 	}, childID, familyID); err != nil {
 		return nil, ErrNotFound
@@ -3179,10 +3186,13 @@ func (s *Store) updateChildLocked(tx *Tx, familyID, childID string, in UpdateChi
 	if in.DiscoverModules != nil {
 		curDiscoverRaw = encodeDiscoverModulesJSON(*in.DiscoverModules)
 	}
+	if in.MaxOwnedGroups != nil {
+		curMaxGroups = NormalizeMaxOwnedGroups(*in.MaxOwnedGroups)
+	}
 
 	if _, err := tx.Exec(
-		"UPDATE children SET name = ?, avatar_idx = ?, avatar_data = ?, avatar_updated_at = ?, username = ?, password_hash = ?, password_plain = ?, pin = ?, age = ?, quiz_difficulty = ?, discover_modules = ? WHERE id = ? AND family_id = ?",
-		curName, curAvatar, curAvatarData, curAvatarUpdated, curUser, curPassHash, curPassPlain, curPin, curAge, curDiff, curDiscoverRaw, childID, familyID,
+		"UPDATE children SET name = ?, avatar_idx = ?, avatar_data = ?, avatar_updated_at = ?, username = ?, password_hash = ?, password_plain = ?, pin = ?, age = ?, quiz_difficulty = ?, discover_modules = ?, max_owned_groups = ? WHERE id = ? AND family_id = ?",
+		curName, curAvatar, curAvatarData, curAvatarUpdated, curUser, curPassHash, curPassPlain, curPin, curAge, curDiff, curDiscoverRaw, curMaxGroups, childID, familyID,
 	); err != nil {
 		return nil, err
 	}
@@ -3196,6 +3206,7 @@ func (s *Store) updateChildLocked(tx *Tx, familyID, childID string, in UpdateChi
 		"age":              curAge,
 		"quiz_difficulty":  curDiff,
 		"discover_modules": parseDiscoverModulesJSON(curDiscoverRaw),
+		"max_owned_groups": curMaxGroups,
 	}, nil
 }
 
@@ -5388,6 +5399,18 @@ func (s *Store) UpdatePolaroidAICaption(familyID, childID, polaroidID, caption s
 		)
 		return err
 	})
+}
+
+const DefaultMaxOwnedGroups = 3
+
+func NormalizeMaxOwnedGroups(n int) int {
+	if n < 0 {
+		return 0
+	}
+	if n > 20 {
+		return 20
+	}
+	return n
 }
 
 var DefaultDiscoverModules = []string{"focus", "adventure", "dex", "rope_jump"}

@@ -650,3 +650,200 @@ func TestFriendOnlinePresenceFlow(t *testing.T) {
 		t.Fatalf("expected er to be offline after logout")
 	}
 }
+
+func TestChildMaxOwnedGroupsAndDeleteGroupFlow(t *testing.T) {
+	ts, store, _ := newTestServer(t)
+
+	// 1. 注册家庭A（爸爸A + 大宝 + 二宝）与家庭B（爸爸B + 小明）
+	st, regA := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName": "限群测试家", "displayName": "爸爸A", "username": "dad_grp", "password": "pass1234",
+		"childName": "大宝", "childUsername": "da_grp", "childPassword": "pass1234",
+	})
+	if st != 201 {
+		t.Fatalf("register family A failed: %d", st)
+	}
+	dadATok := regA["token"].(string)
+	idDa := regA["firstChildId"].(string)
+
+	st, erRes := doJSON(t, ts, "POST", "/api/parent/children", dadATok, map[string]any{
+		"name": "二宝", "username": "er_grp", "password": "pass1234", "age": 8,
+	})
+	if st != 201 {
+		t.Fatalf("create child er failed: %d", st)
+	}
+	idEr := erRes["id"].(string)
+
+	st, regB := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName": "好友B家", "displayName": "爸爸B", "username": "dadb_grp", "password": "pass1234",
+		"childName": "小明", "childUsername": "xiao_grp", "childPassword": "pass1234",
+	})
+	if st != 201 {
+		t.Fatalf("register family B failed: %d", st)
+	}
+	idXiao := regB["firstChildId"].(string)
+
+	st, lDa := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{"username": "da_grp", "password": "pass1234"})
+	if st != 200 {
+		t.Fatalf("login da failed: %d", st)
+	}
+	tokDa := lDa["token"].(string)
+	st, lEr := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{"username": "er_grp", "password": "pass1234"})
+	if st != 200 {
+		t.Fatalf("login er failed: %d", st)
+	}
+	tokEr := lEr["token"].(string)
+	st, lXiao := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{"username": "xiao_grp", "password": "pass1234"})
+	if st != 200 {
+		t.Fatalf("login xiao failed: %d", st)
+	}
+	tokXiao := lXiao["token"].(string)
+
+	// 大宝和小明互加好友
+	st, _ = doJSON(t, ts, "POST", "/api/child/friends/request", tokDa, map[string]any{"target": "xiao_grp"})
+	if st != 200 {
+		t.Fatalf("friend req failed: %d", st)
+	}
+	st, ovXiao := doJSON(t, ts, "GET", "/api/child/friends", tokXiao, nil)
+	if st != 200 {
+		t.Fatalf("xiao overview failed: %d", st)
+	}
+	reqID := ovXiao["incoming_requests"].([]any)[0].(map[string]any)["id"].(string)
+	st, _ = doJSON(t, ts, "POST", "/api/child/friends/requests/respond", tokXiao, map[string]any{
+		"requestId": reqID, "action": "accept",
+	})
+	if st != 200 {
+		t.Fatalf("accept friend req failed: %d", st)
+	}
+
+	// 2. 验证默认最多创建群个数为 3，家长修改为 1
+	st, stateDa := doJSON(t, ts, "GET", "/api/child/state", tokDa, nil)
+	if st != 200 || int(stateDa["child"].(map[string]any)["max_owned_groups"].(float64)) != 3 {
+		t.Fatalf("expected default max_owned_groups=3, got %d %+v", st, stateDa)
+	}
+	st, upd := doJSON(t, ts, "PATCH", "/api/parent/children/"+idDa, dadATok, map[string]any{
+		"max_owned_groups": 1,
+	})
+	if st != 200 || int(upd["max_owned_groups"].(float64)) != 1 {
+		t.Fatalf("expected max_owned_groups=1 after parent PATCH, got %d %+v", st, upd)
+	}
+
+	// 3. 大宝创建第一个群成功（上限1）
+	st, grpRes := doJSON(t, ts, "POST", "/api/child/groups", tokDa, map[string]any{
+		"name":    "跳绳小分队",
+		"members": []map[string]any{{"memberType": "child", "memberId": idXiao}},
+	})
+	if st != 201 {
+		t.Fatalf("create G1 failed: %d %+v", st, grpRes)
+	}
+	g1 := grpRes["group"].(map[string]any)
+	g1ID := g1["id"].(string)
+	if canDel, _ := g1["can_delete"].(bool); !canDel {
+		t.Fatalf("expected can_delete=true for owner creating group")
+	}
+
+	// 再建第二个群应触发上限拦截
+	st, errRes := doJSON(t, ts, "POST", "/api/child/groups", tokDa, map[string]any{
+		"name":    "第二个群",
+		"members": []map[string]any{{"memberType": "child", "memberId": idEr}},
+	})
+	if st != 400 {
+		t.Fatalf("expected 400 when exceeding max_owned_groups=1, got %d %+v", st, errRes)
+	}
+
+	// 发一条群消息，随后校验非群主、家长均无权解散孩子建的群
+	st, _ = doJSON(t, ts, "POST", "/api/child/chat/messages", tokDa, map[string]any{
+		"peerType": "group", "peerId": g1ID, "msgType": "text", "text": "大家好呀",
+	})
+	if st != 201 {
+		t.Fatalf("send group msg failed: %d", st)
+	}
+	st, _ = doJSON(t, ts, "DELETE", "/api/child/groups/"+g1ID, tokXiao, nil)
+	if st != 400 {
+		t.Fatalf("expected 400 when non-owner member tries to delete group, got %d", st)
+	}
+	st, _ = doJSON(t, ts, "DELETE", "/api/parent/groups/"+g1ID, dadATok, nil)
+	if st != 400 {
+		t.Fatalf("expected 400 when parent tries to directly delete child-created group, got %d", st)
+	}
+
+	// 默认家庭群不可删除
+	st, ovDa := doJSON(t, ts, "GET", "/api/child/friends", tokDa, nil)
+	if st != 200 {
+		t.Fatalf("child overview failed: %d", st)
+	}
+	var famGrpID string
+	for _, raw := range ovDa["chat_groups"].([]any) {
+		g := raw.(map[string]any)
+		if fam, _ := g["is_family_default"].(bool); fam {
+			famGrpID = g["id"].(string)
+		}
+	}
+	if famGrpID == "" {
+		t.Fatalf("expected family default group")
+	}
+	st, _ = doJSON(t, ts, "DELETE", "/api/child/groups/"+famGrpID, tokDa, nil)
+	if st != 400 {
+		t.Fatalf("expected 400 when deleting family default group, got %d", st)
+	}
+
+	// 4. 群主大宝解散群 G1 -> 聊天消息清理 & 返回 404 & 释放建群名额
+	st, _ = doJSON(t, ts, "DELETE", "/api/child/groups/"+g1ID, tokDa, nil)
+	if st != 200 {
+		t.Fatalf("expected 200 deleting own group, got %d", st)
+	}
+	st, _ = doJSON(t, ts, "GET", "/api/child/groups/"+g1ID, tokXiao, nil)
+	if st != 404 {
+		t.Fatalf("expected 404 for dissolved group detail, got %d", st)
+	}
+	st, _ = doJSON(t, ts, "GET", "/api/child/chat/messages?peerType=group&peerId="+url.QueryEscape(g1ID), tokXiao, nil)
+	if st != 404 {
+		t.Fatalf("expected 404 polling dissolved group messages, got %d", st)
+	}
+	var leftoverMsgs int
+	_ = store.db.WithLock(func(tx *Tx) error {
+		return tx.QueryRow("SELECT COUNT(*) FROM chat_messages WHERE conv_key = ?", func(r SQLiteRow) error {
+			leftoverMsgs = r.Int(0)
+			return nil
+		}, "group:"+g1ID)
+	})
+	if leftoverMsgs != 0 {
+		t.Fatalf("expected 0 messages left for dissolved group, got %d", leftoverMsgs)
+	}
+
+	// 5. 解散后大宝可新建 G2；大宝退群后群主顺延给二宝，二宝可解散 G2
+	st, grp2Res := doJSON(t, ts, "POST", "/api/child/groups", tokDa, map[string]any{
+		"name":    "兄妹群",
+		"members": []map[string]any{{"memberType": "child", "memberId": idEr}},
+	})
+	if st != 201 {
+		t.Fatalf("create G2 after delete failed: %d %+v", st, grp2Res)
+	}
+	g2ID := grp2Res["group"].(map[string]any)["id"].(string)
+	st, _ = doJSON(t, ts, "POST", "/api/child/groups/"+g2ID+"/leave", tokDa, map[string]any{})
+	if st != 200 {
+		t.Fatalf("owner leave failed: %d", st)
+	}
+	st, g2Detail := doJSON(t, ts, "GET", "/api/child/groups/"+g2ID, tokEr, nil)
+	if st != 200 || g2Detail["group"].(map[string]any)["can_delete"] != true {
+		t.Fatalf("expected ownership transferred to er, got %d %+v", st, g2Detail)
+	}
+	st, _ = doJSON(t, ts, "DELETE", "/api/child/groups/"+g2ID, tokEr, nil)
+	if st != 200 {
+		t.Fatalf("new owner er delete G2 failed: %d", st)
+	}
+
+	// 6. 家长将大宝上限设为 0 后禁止建群
+	st, upd0 := doJSON(t, ts, "PATCH", "/api/parent/children/"+idDa, dadATok, map[string]any{
+		"max_owned_groups": 0,
+	})
+	if st != 200 || int(upd0["max_owned_groups"].(float64)) != 0 {
+		t.Fatalf("expected max_owned_groups=0 after PATCH, got %d %+v", st, upd0)
+	}
+	st, _ = doJSON(t, ts, "POST", "/api/child/groups", tokDa, map[string]any{
+		"name":    "零上限群",
+		"members": []map[string]any{{"memberType": "child", "memberId": idXiao}},
+	})
+	if st != 400 {
+		t.Fatalf("expected 400 when max_owned_groups=0, got %d", st)
+	}
+}

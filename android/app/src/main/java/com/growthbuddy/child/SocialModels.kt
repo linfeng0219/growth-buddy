@@ -85,6 +85,7 @@ data class ChatGroupItem(
     val id: String,
     val name: String,
     val isFamilyDefault: Boolean,
+    val canDelete: Boolean = false,
     val memberCount: Int,
     val membersPreview: String,
     val unreadCount: Int,
@@ -99,7 +100,9 @@ data class SocialOverview(
     val friends: List<FriendItem>,
     val chatGroups: List<ChatGroupItem>,
     val incomingRequests: List<FriendRequestItem>,
-    val outgoingRequests: List<FriendRequestItem>
+    val outgoingRequests: List<FriendRequestItem>,
+    val maxOwnedGroups: Int = 3,
+    val ownedGroupCount: Int = 0
 )
 
 data class ChatMessageItem(
@@ -176,7 +179,12 @@ object SocialParser {
 
         val inc = parseRequests(obj.optJSONArray("incoming_requests") ?: JSONArray())
         val out = parseRequests(obj.optJSONArray("outgoing_requests") ?: JSONArray())
-        return SocialOverview(self, groups, friends, chatGroups, inc, out)
+        val maxOwnedGroups = obj.optInt("max_owned_groups", 3).coerceIn(0, 20)
+        val ownedGroupCount = obj.optInt(
+            "owned_group_count",
+            chatGroups.count { !it.isFamilyDefault && it.canDelete }
+        ).coerceAtLeast(0)
+        return SocialOverview(self, groups, friends, chatGroups, inc, out, maxOwnedGroups, ownedGroupCount)
     }
 
     fun parseGroupItem(g: JSONObject): ChatGroupItem {
@@ -204,6 +212,7 @@ object SocialParser {
             id = g.optString("id", ""),
             name = g.optString("name", "群聊"),
             isFamilyDefault = g.optBoolean("is_family_default", false),
+            canDelete = g.optBoolean("can_delete", false),
             memberCount = g.optInt("member_count", mList.size),
             membersPreview = g.optString("members_preview", ""),
             unreadCount = g.optInt("unread_count", 0),

@@ -213,6 +213,7 @@ type ChatGroupDTO struct {
 	ID              string `json:"id"`
 	Name            string `json:"name"`
 	IsFamilyDefault bool   `json:"is_family_default"`
+	CanDelete       bool   `json:"can_delete"`
 	MemberCount     int    `json:"member_count"`
 	MembersPreview  string `json:"members_preview"`
 	UnreadCount     int    `json:"unread_count"`
@@ -222,6 +223,8 @@ type ChatGroupDTO struct {
 
 type ChildSocialOverviewDTO struct {
 	Self             ChildSocialSelfDTO `json:"self"`
+	MaxOwnedGroups   int                `json:"max_owned_groups"`
+	OwnedGroupCount  int                `json:"owned_group_count"`
 	Groups           []string           `json:"groups"`
 	Friends          []FriendItemDTO    `json:"friends"`
 	ChatGroups       []ChatGroupDTO     `json:"chat_groups"`
@@ -410,17 +413,23 @@ func (s *Store) syncFamilyGroupLocked(tx *Tx, familyID string) error {
 func (s *Store) listActorChatGroupsLocked(tx *Tx, actorType, actorID string) ([]ChatGroupDTO, error) {
 	groups := make([]ChatGroupDTO, 0)
 	if err := tx.Query(
-		`SELECT g.id, g.name, g.is_family_default, gm.last_read_at
+		`SELECT g.id, g.name, g.is_family_default, gm.last_read_at, gm.role, g.creator_type, g.creator_id
 		 FROM chat_group_members gm
 		 JOIN chat_groups g ON g.id = gm.group_id
 		 WHERE gm.member_type = ? AND gm.member_id = ?
 		 ORDER BY g.is_family_default DESC, g.created_at DESC`,
 		func(r SQLiteRow) error {
 			gid := r.String(0)
+			isFam := r.Int(2) != 0
+			role := r.String(4)
+			creatorType := r.String(5)
+			creatorID := r.String(6)
+			canDelete := !isFam && (role == "owner" || (creatorType == actorType && creatorID == actorID))
 			groups = append(groups, ChatGroupDTO{
 				ID:              gid,
 				Name:            r.String(1),
-				IsFamilyDefault: r.Int(2) != 0,
+				IsFamilyDefault: isFam,
+				CanDelete:       canDelete,
 				LastMessageAt:   r.Int64(3), // 临时存 last_read_at
 			})
 			return nil
@@ -572,8 +581,9 @@ func (s *Store) GetChildSocialOverview(familyID, childID string) (*ChildSocialOv
 
 	err := s.db.WithLock(func(tx *Tx) error {
 		var self ChildSocialSelfDTO
+		var maxOwned int
 		err := tx.QueryRow(
-			"SELECT id, name, username, friend_code, avatar_idx, (avatar_data != ''), avatar_updated_at FROM children WHERE id = ? AND family_id = ?",
+			"SELECT id, name, username, friend_code, avatar_idx, (avatar_data != ''), avatar_updated_at, COALESCE(max_owned_groups, 3) FROM children WHERE id = ? AND family_id = ?",
 			func(r SQLiteRow) error {
 				self = ChildSocialSelfDTO{
 					ID:         r.String(0),
@@ -583,6 +593,7 @@ func (s *Store) GetChildSocialOverview(familyID, childID string) (*ChildSocialOv
 					AvatarIdx:  r.Int(4),
 					AvatarURL:  avatarURL("child", r.String(0), r.Int(5) != 0, r.Int64(6)),
 				}
+				maxOwned = NormalizeMaxOwnedGroups(r.Int(7))
 				return nil
 			}, childID, familyID,
 		)
@@ -595,6 +606,8 @@ func (s *Store) GetChildSocialOverview(familyID, childID string) (*ChildSocialOv
 		}
 		self.QRPayload = "growthbuddy://add-friend?code=" + self.FriendCode
 		out.Self = self
+		out.MaxOwnedGroups = maxOwned
+		out.OwnedGroupCount = s.countOwnedCustomGroupsLocked(tx, "child", childID)
 
 		now := nowMs()
 		// 1. 同家庭成员自动放入「家庭」分组（同家庭父母 + 同家庭兄弟姐妹）
@@ -1261,6 +1274,16 @@ func (s *Store) ListChatMessages(viewerType, viewerID, peerType, peerID string, 
 	convKey := buildConvKey(viewerType, viewerID, peerType, peerID)
 
 	err := s.db.WithLock(func(tx *Tx) error {
+		if peerType == "group" {
+			var gExists int
+			_ = tx.QueryRow("SELECT 1 FROM chat_groups WHERE id = ?", func(r SQLiteRow) error {
+				gExists = r.Int(0)
+				return nil
+			}, peerID)
+			if gExists != 1 {
+				return ErrNotFound
+			}
+		}
 		allowed, err := s.canActorsChatLocked(tx, viewerType, viewerID, peerType, peerID)
 		if err != nil {
 			return err
@@ -1606,14 +1629,16 @@ type ChatGroupDetailDTO struct {
 
 func (s *Store) getGroupDetailLocked(tx *Tx, groupID, viewerType, viewerID string) (*ChatGroupDetailDTO, error) {
 	var dto ChatGroupDetailDTO
-	var famID string
+	var famID, creatorType, creatorID string
 	err := tx.QueryRow(
-		"SELECT id, name, family_id, is_family_default FROM chat_groups WHERE id = ?",
+		"SELECT id, name, family_id, is_family_default, creator_type, creator_id FROM chat_groups WHERE id = ?",
 		func(r SQLiteRow) error {
 			dto.ID = r.String(0)
 			dto.Name = r.String(1)
 			famID = r.String(2)
 			dto.IsFamilyDefault = r.Int(3) != 0
+			creatorType = r.String(4)
+			creatorID = r.String(5)
 			return nil
 		}, groupID,
 	)
@@ -1629,16 +1654,19 @@ func (s *Store) getGroupDetailLocked(tx *Tx, groupID, viewerType, viewerID strin
 	}
 
 	var viewerMember int
+	var viewerRole string
 	_ = tx.QueryRow(
-		"SELECT 1 FROM chat_group_members WHERE group_id = ? AND member_type = ? AND member_id = ?",
+		"SELECT 1, role FROM chat_group_members WHERE group_id = ? AND member_type = ? AND member_id = ?",
 		func(r SQLiteRow) error {
 			viewerMember = r.Int(0)
+			viewerRole = r.String(1)
 			return nil
 		}, groupID, viewerType, viewerID,
 	)
 	if viewerMember != 1 {
 		return nil, errors.New("你不是该群成员")
 	}
+	dto.CanDelete = !dto.IsFamilyDefault && (viewerRole == "owner" || (creatorType == viewerType && creatorID == viewerID))
 
 	viewerFam, _ := s.lookupActorFamilyLocked(tx, viewerType, viewerID)
 	dto.Members = make([]ChatGroupMemberDTO, 0)
@@ -1720,6 +1748,21 @@ func (s *Store) validateCustomGroupSafetyLocked(tx *Tx, members []GroupMemberRef
 	return nil
 }
 
+func (s *Store) countOwnedCustomGroupsLocked(tx *Tx, actorType, actorID string) int {
+	var cnt int
+	_ = tx.QueryRow(
+		`SELECT COUNT(*) FROM chat_groups g
+		 WHERE g.is_family_default = 0
+		   AND ((g.creator_type = ? AND g.creator_id = ?)
+		        OR EXISTS (SELECT 1 FROM chat_group_members gm WHERE gm.group_id = g.id AND gm.member_type = ? AND gm.member_id = ? AND gm.role = 'owner'))`,
+		func(r SQLiteRow) error {
+			cnt = r.Int(0)
+			return nil
+		}, actorType, actorID, actorType, actorID,
+	)
+	return cnt
+}
+
 func (s *Store) CreateGroupForActor(familyID, creatorType, creatorID, name string, members []GroupMemberRef) (*ChatGroupDetailDTO, error) {
 	cleanName := truncateRunes(strings.TrimSpace(name), 30)
 	if cleanName == "" {
@@ -1732,7 +1775,26 @@ func (s *Store) CreateGroupForActor(familyID, creatorType, creatorID, name strin
 	now := nowMs()
 	var detail *ChatGroupDetailDTO
 
-	err := s.db.WithLock(func(tx *Tx) error {
+	err := s.db.WithTx(func(tx *Tx) error {
+		if creatorType == "child" {
+			maxOwned := DefaultMaxOwnedGroups
+			if err := tx.QueryRow(
+				"SELECT COALESCE(max_owned_groups, 3) FROM children WHERE id = ? AND family_id = ?",
+				func(r SQLiteRow) error {
+					maxOwned = NormalizeMaxOwnedGroups(r.Int(0))
+					return nil
+				}, creatorID, familyID,
+			); err != nil {
+				return ErrNotFound
+			}
+			if maxOwned <= 0 {
+				return errors.New("家长暂未开启创建群聊权限（最多可创建 0 个群聊）")
+			}
+			owned := s.countOwnedCustomGroupsLocked(tx, "child", creatorID)
+			if owned >= maxOwned {
+				return fmt.Errorf("最多只能创建 %d 个群聊，可先解散不再使用的群聊后再创建", maxOwned)
+			}
+		}
 		validMembers := []GroupMemberRef{{MemberType: creatorType, MemberID: creatorID}}
 		seen := map[string]bool{creatorType + ":" + creatorID: true}
 		for _, m := range members {
@@ -1877,13 +1939,17 @@ func (s *Store) InviteGroupMembers(groupID, actorType, actorID string, members [
 	return detail, nil
 }
 
+var ErrGroupDeleteForbidden = errors.New("只有群主才能解散并删除群聊")
+
 func (s *Store) LeaveGroup(groupID, actorType, actorID string) error {
-	return s.db.WithLock(func(tx *Tx) error {
-		var isFam int
-		var exists int
-		_ = tx.QueryRow("SELECT 1, is_family_default FROM chat_groups WHERE id = ?", func(r SQLiteRow) error {
+	return s.db.WithTx(func(tx *Tx) error {
+		var isFam, exists int
+		var creatorType, creatorID string
+		_ = tx.QueryRow("SELECT 1, is_family_default, creator_type, creator_id FROM chat_groups WHERE id = ?", func(r SQLiteRow) error {
 			exists = r.Int(0)
 			isFam = r.Int(1)
+			creatorType = r.String(2)
+			creatorID = r.String(3)
 			return nil
 		}, groupID)
 		if exists != 1 {
@@ -1892,15 +1958,24 @@ func (s *Store) LeaveGroup(groupID, actorType, actorID string) error {
 		if isFam != 0 {
 			return errors.New("家庭默认群不支持退出")
 		}
-		aff, err := tx.Exec(
+		var leavingRole string
+		var memberExists int
+		_ = tx.QueryRow(
+			"SELECT 1, role FROM chat_group_members WHERE group_id = ? AND member_type = ? AND member_id = ?",
+			func(r SQLiteRow) error {
+				memberExists = r.Int(0)
+				leavingRole = r.String(1)
+				return nil
+			}, groupID, actorType, actorID,
+		)
+		if memberExists != 1 {
+			return errors.New("你已不在该群聊中")
+		}
+		if _, err := tx.Exec(
 			"DELETE FROM chat_group_members WHERE group_id = ? AND member_type = ? AND member_id = ?",
 			groupID, actorType, actorID,
-		)
-		if err != nil {
+		); err != nil {
 			return err
-		}
-		if aff == 0 {
-			return errors.New("你已不在该群聊中")
 		}
 		var remain int
 		_ = tx.QueryRow("SELECT COUNT(*) FROM chat_group_members WHERE group_id = ?", func(r SQLiteRow) error {
@@ -1908,7 +1983,66 @@ func (s *Store) LeaveGroup(groupID, actorType, actorID string) error {
 			return nil
 		}, groupID)
 		if remain == 0 {
-			_, _ = tx.Exec("DELETE FROM chat_groups WHERE id = ?", groupID)
+			if _, err := tx.Exec("DELETE FROM chat_messages WHERE conv_key = ?", "group:"+groupID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec("DELETE FROM chat_groups WHERE id = ?", groupID); err != nil {
+				return err
+			}
+			return nil
+		}
+		if leavingRole == "owner" || (creatorType == actorType && creatorID == actorID) {
+			var nextType, nextID string
+			if err := tx.QueryRow(
+				"SELECT member_type, member_id FROM chat_group_members WHERE group_id = ? ORDER BY joined_at ASC LIMIT 1",
+				func(r SQLiteRow) error {
+					nextType = r.String(0)
+					nextID = r.String(1)
+					return nil
+				}, groupID,
+			); err == nil && nextID != "" {
+				_, _ = tx.Exec("UPDATE chat_group_members SET role = 'owner' WHERE group_id = ? AND member_type = ? AND member_id = ?", groupID, nextType, nextID)
+				_, _ = tx.Exec("UPDATE chat_groups SET creator_type = ?, creator_id = ? WHERE id = ?", nextType, nextID, groupID)
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) DeleteGroup(groupID, actorType, actorID string) error {
+	return s.db.WithTx(func(tx *Tx) error {
+		var isFam, exists int
+		var creatorType, creatorID string
+		_ = tx.QueryRow("SELECT 1, is_family_default, creator_type, creator_id FROM chat_groups WHERE id = ?", func(r SQLiteRow) error {
+			exists = r.Int(0)
+			isFam = r.Int(1)
+			creatorType = r.String(2)
+			creatorID = r.String(3)
+			return nil
+		}, groupID)
+		if exists != 1 {
+			return ErrNotFound
+		}
+		if isFam != 0 {
+			return errors.New("家庭默认群不支持解散删除")
+		}
+		var memberRole string
+		_ = tx.QueryRow(
+			"SELECT role FROM chat_group_members WHERE group_id = ? AND member_type = ? AND member_id = ?",
+			func(r SQLiteRow) error {
+				memberRole = r.String(0)
+				return nil
+			}, groupID, actorType, actorID,
+		)
+		isOwner := memberRole == "owner" || (creatorType == actorType && creatorID == actorID)
+		if !isOwner {
+			return ErrGroupDeleteForbidden
+		}
+		if _, err := tx.Exec("DELETE FROM chat_messages WHERE conv_key = ?", "group:"+groupID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DELETE FROM chat_groups WHERE id = ?", groupID); err != nil {
+			return err
 		}
 		return nil
 	})

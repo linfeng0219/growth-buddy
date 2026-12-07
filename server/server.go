@@ -1346,6 +1346,10 @@ func (a *AppServer) handleChildAPI(w http.ResponseWriter, r *http.Request) {
 		afterMs, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("after")), 10, 64)
 		msgLimit := parseChatLimitParam(r.URL.Query().Get("limit"))
 		msgs, err := a.store.ListChatMessages("child", targetChildID, peerType, peerID, afterMs, msgLimit)
+		if errors.Is(err, ErrNotFound) {
+			writeJSON(w, 404, map[string]string{"error": "该群聊已被群主解散"})
+			return
+		}
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
@@ -1433,6 +1437,23 @@ func (a *AppServer) handleChildAPI(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			writeJSON(w, 200, map[string]any{"group": grp})
+			return
+		}
+		if m == http.MethodDelete && rest != "" && !strings.Contains(rest, "/") {
+			err := a.store.DeleteGroup(rest, "child", targetChildID)
+			if errors.Is(err, ErrNotFound) {
+				writeJSON(w, 404, map[string]string{"error": "群聊不存在"})
+				return
+			}
+			if errors.Is(err, ErrGroupDeleteForbidden) {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			if err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"ok": true})
 			return
 		}
 	}
@@ -2131,6 +2152,10 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 						discoverMods = &list
 					}
 				}
+				maxGroups := mapOptInt(body, "max_owned_groups")
+				if maxGroups == nil {
+					maxGroups = mapOptInt(body, "maxOwnedGroups")
+				}
 				updated, err := a.store.UpdateChild(fid, cid, UpdateChildInput{
 					Name:            mapOptStr(body, "name"),
 					AvatarIdx:       avIdx,
@@ -2143,6 +2168,7 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 					Age:             mapOptInt(body, "age"),
 					QuizDifficulty:  mapOptStr(body, "quiz_difficulty"),
 					DiscoverModules: discoverMods,
+					MaxOwnedGroups:  maxGroups,
 				})
 				if errors.Is(err, ErrNotFound) {
 					writeJSON(w, 404, map[string]string{"error": "孩子档案不存在"})
@@ -2736,6 +2762,23 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 200, map[string]any{"group": grp})
 			return
 		}
+		if m == http.MethodDelete && rest != "" && !strings.Contains(rest, "/") {
+			err := a.store.DeleteGroup(rest, "parent", auth.ParentID)
+			if errors.Is(err, ErrNotFound) {
+				writeJSON(w, 404, map[string]string{"error": "群聊不存在"})
+				return
+			}
+			if errors.Is(err, ErrGroupDeleteForbidden) {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			if err != nil {
+				writeJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			writeJSON(w, 200, map[string]any{"ok": true})
+			return
+		}
 	}
 
 	if m == http.MethodGet && p == "/api/parent/chat/messages" {
@@ -2750,6 +2793,10 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 		afterMs, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("after")), 10, 64)
 		msgLimit := parseChatLimitParam(r.URL.Query().Get("limit"))
 		msgs, err := a.store.ListChatMessages("parent", auth.ParentID, peerType, peerID, afterMs, msgLimit)
+		if errors.Is(err, ErrNotFound) {
+			writeJSON(w, 404, map[string]string{"error": "该群聊已被群主解散"})
+			return
+		}
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return

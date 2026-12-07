@@ -925,6 +925,10 @@
         <label style="display:flex;align-items:center;gap:6px;padding:7px 9px;border:1px solid #e0d7c7;border-radius:8px;background:#faf7f0;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" data-ka-mod="rope_jump" checked> 🪢 跳绳挑战</label>
       </div>
     </div>
+    <div class="field" style="margin-top:6px">
+      <label>💬 最多自建好友群聊个数（0~20，0 表示禁止新建群聊）</label>
+      <input id="kaMaxGroups" type="number" min="0" max="20" step="1" value="3">
+    </div>
     <div style="display:flex;gap:8px;margin-top:12px">
       <button class="primary" id="btnSaveKidAuth" style="flex:1">保存设置</button>
       <button class="ghost" id="btnCancelKidAuth">取消</button>
@@ -1070,6 +1074,7 @@
     <div class="msg" id="pGdMsg"></div>
     <div style="display:flex;gap:8px;margin-top:8px">
       <button type="button" class="sm danger" id="btnPGdLeave" style="display:none">退出群聊</button>
+      <button type="button" class="sm danger" id="btnPGdDelete" style="display:none">🗑️ 解散群聊</button>
       <button type="button" class="ghost" id="btnPGdClose" style="flex:1">关闭</button>
     </div>
   </div>
@@ -2304,6 +2309,7 @@
     document.querySelectorAll("#kaDiscoverBox [data-ka-mod]").forEach(function(cb){
       cb.checked=enabledMods.indexOf(cb.getAttribute("data-ka-mod"))>=0;
     });
+    $id("kaMaxGroups").value=String(typeof c.max_owned_groups==="number"?c.max_owned_groups:3);
     $id("kaMsg").textContent="";
     $id("kidAuthModal").classList.add("show");
   }
@@ -2315,11 +2321,15 @@
       document.querySelectorAll("#kaDiscoverBox [data-ka-mod]").forEach(function(cb){
         if(cb.checked) mods.push(cb.getAttribute("data-ka-mod"));
       });
+      var rawMax=parseInt($id("kaMaxGroups").value,10);
+      if(isNaN(rawMax)) rawMax=3;
+      rawMax=Math.max(0,Math.min(20,rawMax));
       var payload={
         username:$id("kaUser").value.trim(),
         age:parseInt($id("kaAge").value,10)||7,
         quiz_difficulty:$id("kaDiff").value||"normal",
-        discover_modules:mods
+        discover_modules:mods,
+        max_owned_groups:rawMax
       };
       var pw=$id("kaPass").value;
       if(pw!=="") payload.password=pw;
@@ -2454,6 +2464,7 @@
     data.children.forEach(function(c){
       var accTxt=c.username?("账号 @"+GBArt.esc(c.username)+(c.has_password?"":" (未设密码)")):"未设独立账号";
       var modsLen=Array.isArray(c.discover_modules)?c.discover_modules.length:4;
+      var maxGrps=(typeof c.max_owned_groups==="number"?c.max_owned_groups:3);
       var ageDiffTxt=(c.age||7)+"岁 · "+quizDiffLabel(c.quiz_difficulty)+"难度";
       var petNum=(Array.isArray(c.pets)?c.pets.length:0);
       var petTag=c.needs_starter_pet?"🥚 待选初始蛋":("🐾 宠物 "+petNum+" 只"+(c.pet_name?(" · "+GBArt.esc(c.pet_name)):""));
@@ -2461,7 +2472,7 @@
         avatarHtml:GBArt.avatarHtml(c.avatar_idx,c.avatar_url,40),
         name:c.name,
         badge:'<span class="tag-all">'+ageDiffTxt+'</span>',
-        tags:[accTxt,petTag,'⭐ '+c.xp+' XP','🧭 发现 '+modsLen+'/4'],
+        tags:[accTxt,petTag,'⭐ '+c.xp+' XP','🧭 发现 '+modsLen+'/4','💬 建群上限 '+maxGrps],
         actionsHtml:'<button type="button" class="sm set-avatar">设头像</button><button type="button" class="sm set-auth">账号/发现页</button><button type="button" class="sm danger del-kid">删除</button>'
       });
       row.querySelector(".set-avatar").addEventListener("click",function(){openAvatarModal({kind:"child",child:c});});
@@ -3553,7 +3564,13 @@
       bindChatImageClicks(box);
       if(!quiet||wasNearBottom) box.scrollTop=box.scrollHeight;
       loadParentChatContacts(false);
-    }catch(e){}
+    }catch(e){
+      if(activeChatPeerType==="group"&&e&&/解散|不存在/.test(String(e.message||""))){
+        showToast("该群聊已被群主解散");
+        activeChatPeerId="";activeChatPeerType="";
+        loadParentChatContacts(true);
+      }
+    }
   }
 
   $id("btnPRemoveFriend").addEventListener("click",async function(){
@@ -3730,11 +3747,14 @@
           +onlineBadgeHtml(m.is_online)+'</div>';
       }).join("");
 
-      var invBox=$id("pGdInviteBox"), leaveBtn=$id("btnPGdLeave");
+      var invBox=$id("pGdInviteBox"), leaveBtn=$id("btnPGdLeave"), delBtn=$id("btnPGdDelete");
+      leaveBtn._arm=false;leaveBtn.textContent="退出群聊";
+      delBtn._arm=false;delBtn.textContent="🗑️ 解散群聊";
       if(grp.is_family_default){
-        invBox.style.display="none";leaveBtn.style.display="none";
+        invBox.style.display="none";leaveBtn.style.display="none";delBtn.style.display="none";
       }else{
         leaveBtn.style.display="inline-block";
+        delBtn.style.display=grp.can_delete?"inline-block":"none";
         var ex={};(grp.members||[]).forEach(function(m){ex[m.member_type+":"+m.member_id]=true;});
         var cands=(pSocialOv&&pSocialOv.friends?pSocialOv.friends:[]).filter(function(f){return !ex[f.peer_type+":"+f.peer_id];});
         if(cands.length){
@@ -3772,6 +3792,16 @@
       await api("/api/parent/groups/"+encodeURIComponent(activeChatPeerId)+"/leave",{method:"POST",body:"{}"});
       $id("pGroupDetailModal").classList.remove("show");
       showToast("已退出该群聊");
+      activeChatPeerId="";activeChatPeerType="";
+      await loadParentChatContacts(true);
+    }catch(e){note("pGdMsg",e.message,true);}
+  });
+  $id("btnPGdDelete").addEventListener("click",async function(){
+    if(!this._arm){this._arm=true;this.textContent="确认解散删除？";var self=this;setTimeout(function(){self._arm=false;self.textContent="🗑️ 解散群聊";},3500);return;}
+    try{
+      await api("/api/parent/groups/"+encodeURIComponent(activeChatPeerId),{method:"DELETE"});
+      $id("pGroupDetailModal").classList.remove("show");
+      showToast("已解散并删除该群聊");
       activeChatPeerId="";activeChatPeerType="";
       await loadParentChatContacts(true);
     }catch(e){note("pGdMsg",e.message,true);}

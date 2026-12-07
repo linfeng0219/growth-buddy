@@ -257,8 +257,16 @@ class ChildChatPaneController(
         val pId = URLEncoder.encode(reqPeerId, "UTF-8")
         val after = if (incremental && lastMessageTs > 0) "&after=$lastMessageTs" else ""
         api.request("GET", "/api/child/chat/messages?peerType=$pType&peerId=$pId$after") { res ->
-            if (!res.ok || res.json == null) return@request
             if (reqPeerType != peerType || reqPeerId != peerId) return@request
+            if (!res.ok) {
+                if (res.status == 404 && reqPeerType == "group") {
+                    peerId = ""
+                    Toast.makeText(activity, res.error ?: "该群聊已被群主解散", Toast.LENGTH_SHORT).show()
+                    onGroupLeft()
+                }
+                return@request
+            }
+            if (res.json == null) return@request
             val arr = res.json.optJSONArray("messages") ?: JSONArray()
             val msgs = SocialParser.parseMessages(arr)
             if (!incremental && renderedIds.isEmpty()) {
@@ -751,6 +759,29 @@ class ChildChatPaneController(
             }
             wrap.addView(sv)
 
+            var infoDialog: AlertDialog? = null
+            if (!grp.isFamilyDefault && grp.canDelete) {
+                val btnDelete = Button(activity).apply {
+                    text = "🗑️ 解散并删除此群"
+                    textSize = 13.5f
+                    setTextColor(Color.WHITE)
+                    isAllCaps = false
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#D64545"))
+                        cornerRadius = dp(10).toFloat()
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        dp(42)
+                    ).apply { topMargin = dp(10) }
+                    setOnClickListener {
+                        infoDialog?.dismiss()
+                        confirmDeleteGroup(grp)
+                    }
+                }
+                wrap.addView(btnDelete)
+            }
+
             val builder = AlertDialog.Builder(activity)
                 .setTitle("群聊详情 · ${grp.name}")
                 .setView(wrap)
@@ -763,7 +794,8 @@ class ChildChatPaneController(
                     confirmLeaveGroup(grp)
                 }
             }
-            builder.show()
+            infoDialog = builder.create()
+            infoDialog.show()
         }
     }
 
@@ -841,6 +873,26 @@ class ChildChatPaneController(
                         onGroupLeft()
                     } else {
                         Toast.makeText(activity, res.error ?: "退出失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun confirmDeleteGroup(grp: ChatGroupItem) {
+        AlertDialog.Builder(activity)
+            .setTitle("解散并删除群聊")
+            .setMessage("确定要彻底解散群聊「${grp.name}」吗？\n解散后所有群成员都将退出，群内历史聊天记录也会清空且无法恢复。")
+            .setPositiveButton("确认解散并删除") { _, _ ->
+                api.request("DELETE", "/api/child/groups/${grp.id}") { res ->
+                    if (res.ok) {
+                        sound.playWin()
+                        Toast.makeText(activity, "已解散并删除群聊", Toast.LENGTH_SHORT).show()
+                        onGroupLeft()
+                    } else {
+                        sound.playError()
+                        Toast.makeText(activity, res.error ?: "解散群聊失败", Toast.LENGTH_SHORT).show()
                     }
                 }
             }

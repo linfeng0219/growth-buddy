@@ -1216,7 +1216,18 @@ class FriendsActivity : AppCompatActivity() {
     }
 
     private fun showCreateGroupDialog() {
-        val candidates = overview?.friends.orEmpty()
+        val ov = overview
+        val maxOwned = ov?.maxOwnedGroups ?: 3
+        val ownedCount = ov?.ownedGroupCount ?: 0
+        if (maxOwned <= 0) {
+            Toast.makeText(this, "家长暂未开启创建群聊权限（最多可创建 0 个群聊）", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (ownedCount >= maxOwned) {
+            Toast.makeText(this, "最多只能创建 $maxOwned 个群聊，可先解散不再使用的群聊后再创建", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val candidates = ov?.friends.orEmpty()
         if (candidates.isEmpty()) {
             Toast.makeText(this, "先添加至少一位好友或家人才能建群哦~", Toast.LENGTH_SHORT).show()
             return
@@ -1230,7 +1241,7 @@ class FriendsActivity : AppCompatActivity() {
             maxLines = 1
         }
         val tipTv = TextView(this).apply {
-            text = "选择一起加入群聊的家人或小伙伴："
+            text = "自建群名额：已建 $ownedCount / $maxOwned 个\n选择一起加入群聊的家人或小伙伴："
             textSize = 13f
             setTextColor(Color.parseColor("#5C5347"))
             setPadding(0, dp(12), 0, dp(6))
