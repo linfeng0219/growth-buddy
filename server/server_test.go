@@ -1188,4 +1188,73 @@ func TestMultiPhotoCheckinAndChildCheckinLogsFilter(t *testing.T) {
 	if st != 200 || len(monthLogs["logs"].([]any)) < 3 {
 		t.Fatalf("expected month logs, got %d %+v", st, monthLogs)
 	}
+
+	// 5. 打完卡后仍可补传照片（之前 3 次打卡仅上传 2 张，可再补 1 张到 3/3），且不重复加分或虚增打卡次数
+	st, sup1 := doJSON(t, ts, "POST", "/api/child/checkin-photo", kidTok, map[string]any{
+		"taskId": mealTaskID, "date": today, "photoData": tinyPNG,
+	})
+	if st != 200 || sup1["hasPhoto"] != true || int(sup1["pts"].(float64)) != 0 {
+		t.Fatalf("supplemental meal photo failed: %d %+v", st, sup1)
+	}
+	supSt := sup1["state"].(map[string]any)
+	if int(supSt["today_task_counts"].(map[string]any)[mealTaskID].(float64)) != 3 {
+		t.Fatalf("expected checkins unchanged at 3, got %+v", supSt["today_task_counts"])
+	}
+	if int(supSt["today_photo_counts"].(map[string]any)[mealTaskID].(float64)) != 3 {
+		t.Fatalf("expected photo count=3, got %+v", supSt["today_photo_counts"])
+	}
+	// 达到 max_photos=3 上限后，不可继续补传
+	st, _ = doJSON(t, ts, "POST", "/api/child/checkin-photo", kidTok, map[string]any{
+		"taskId": mealTaskID, "date": today, "photoData": tinyPNG,
+	})
+	if st != 400 {
+		t.Fatalf("expected 400 when supplemental photo exceeds max_photos=3, got %d", st)
+	}
+
+	// 6. 单次打卡后连晒多张分享照（log_type="photo"），不计入打卡次数、不重复发放成长值
+	st, shareTask := doJSON(t, ts, "POST", "/api/parent/tasks", parentTok, map[string]any{
+		"emoji": "🎹", "label": "练琴记录", "pts": 5, "scope": "all",
+		"require_photo": true, "max_photos": 3,
+	})
+	if st != 200 {
+		t.Fatalf("create shareTask failed: %d %+v", st, shareTask)
+	}
+	shareTaskID := shareTask["id"].(string)
+	st, sc1 := doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{
+		"taskId": shareTaskID, "date": today, "photoData": tinyPNG,
+	})
+	if st != 200 {
+		t.Fatalf("shareTask checkin 1 failed: %d %+v", st, sc1)
+	}
+	for i := 2; i <= 3; i++ {
+		st, sp := doJSON(t, ts, "POST", "/api/child/checkin-photo", kidTok, map[string]any{
+			"taskId": shareTaskID, "date": today, "photoData": tinyPNG,
+		})
+		if st != 200 || int(sp["pts"].(float64)) != 0 {
+			t.Fatalf("supplemental share photo %d failed: %d %+v", i, st, sp)
+		}
+	}
+	st, _ = doJSON(t, ts, "POST", "/api/child/checkin-photo", kidTok, map[string]any{
+		"taskId": shareTaskID, "date": today, "photoData": tinyPNG,
+	})
+	if st != 400 {
+		t.Fatalf("expected 400 for 4th share photo, got %d", st)
+	}
+	st, shareDayLogs := doJSON(t, ts, "GET", "/api/child/checkin-logs?period=day&date="+today, kidTok, nil)
+	if st != 200 {
+		t.Fatalf("get day logs failed: %d", st)
+	}
+	foundShareSum := false
+	for _, rawSum := range shareDayLogs["summary"].([]any) {
+		sm := rawSum.(map[string]any)
+		if sm["task_label"] == "练琴记录" {
+			foundShareSum = true
+			if int(sm["count"].(float64)) != 1 || int(sm["total_pts"].(float64)) != 5 {
+				t.Fatalf("expected 1 checkin and 5 pts despite 3 shared photos, got %+v", sm)
+			}
+		}
+	}
+	if !foundShareSum {
+		t.Fatalf("expected summary row for 练琴记录")
+	}
 }

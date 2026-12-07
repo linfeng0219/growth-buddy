@@ -91,7 +91,8 @@ data class CheckinLog(
     val photoUrl: String,
     val checkinDate: String,
     val aiReviewComment: String = "",
-    val createdAt: Long = 0L
+    val createdAt: Long = 0L,
+    val logType: String = "checkin"
 )
 
 data class PolaroidItem(
@@ -114,6 +115,7 @@ data class ChildState(
     val tasks: List<TaskItem>,
     val todayDoneIds: Set<String>,
     val todayTaskCounts: Map<String, Int> = emptyMap(),
+    val todayPhotoCounts: Map<String, Int> = emptyMap(),
     val logs: List<CheckinLog>,
     val catalog: List<SpeciesItem>,
     val owned: Map<String, String>,
@@ -238,15 +240,33 @@ object GrowthMeta {
             }
         }
 
+        val photoCountMap = mutableMapOf<String, Int>()
+        val pcObj = obj.optJSONObject("today_photo_counts")
+        if (pcObj != null) {
+            val keys = pcObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                photoCountMap[k] = pcObj.optInt(k, 0).coerceAtLeast(0)
+            }
+        }
+
         val logCountByTask = mutableMapOf<String, Int>()
+        val logPhotoCountByTask = mutableMapOf<String, Int>()
         val logs = mutableListOf<CheckinLog>()
         val lArr = obj.optJSONArray("logs") ?: JSONArray()
         for (i in 0 until lArr.length()) {
             val l = lArr.getJSONObject(i)
             val tid = l.optString("task_id", "")
             val cDate = l.optString("checkin_date", "")
+            val logType = l.optString("log_type", "checkin").ifBlank { "checkin" }
+            val hasPhoto = l.optBoolean("has_photo", false)
             if (todayStr.isNotEmpty() && cDate == todayStr && tid.isNotEmpty()) {
-                logCountByTask[tid] = (logCountByTask[tid] ?: 0) + 1
+                if (logType != "photo") {
+                    logCountByTask[tid] = (logCountByTask[tid] ?: 0) + 1
+                }
+                if (hasPhoto) {
+                    logPhotoCountByTask[tid] = (logPhotoCountByTask[tid] ?: 0) + 1
+                }
             }
             logs.add(
                 CheckinLog(
@@ -256,16 +276,20 @@ object GrowthMeta {
                     pts = l.optInt("pts", 0),
                     actualCount = if (l.isNull("actual_count")) null else l.optInt("actual_count"),
                     actualDuration = if (l.isNull("actual_duration")) null else l.optInt("actual_duration"),
-                    hasPhoto = l.optBoolean("has_photo", false),
+                    hasPhoto = hasPhoto,
                     photoUrl = l.optString("photo_url", ""),
                     checkinDate = cDate,
                     aiReviewComment = l.optJSONObject("ai_review")?.optString("comment", "") ?: "",
-                    createdAt = l.optLong("created_at", 0L)
+                    createdAt = l.optLong("created_at", 0L),
+                    logType = logType
                 )
             )
         }
         for ((tid, cnt) in logCountByTask) {
             countMap[tid] = maxOf(countMap[tid] ?: 0, cnt)
+        }
+        for ((tid, cnt) in logPhotoCountByTask) {
+            photoCountMap[tid] = maxOf(photoCountMap[tid] ?: 0, cnt)
         }
         for (t in tasks) {
             if ((countMap[t.id] ?: 0) >= t.effectiveMaxCheckins()) {
@@ -398,6 +422,7 @@ object GrowthMeta {
             tasks = tasks,
             todayDoneIds = doneSet,
             todayTaskCounts = countMap,
+            todayPhotoCounts = photoCountMap,
             logs = logs,
             catalog = catalog,
             owned = owned,

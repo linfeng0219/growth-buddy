@@ -258,6 +258,7 @@ func (s *Store) initSchema() error {
 			pts INTEGER NOT NULL,
 			actual_count INTEGER,
 			actual_duration INTEGER,
+			log_type TEXT NOT NULL DEFAULT 'checkin',
 			checkin_date TEXT NOT NULL,
 			created_at INTEGER NOT NULL
 		);
@@ -509,6 +510,7 @@ func (s *Store) initSchema() error {
 		{"checkin_logs", "actual_duration", "actual_duration INTEGER"},
 		{"checkin_logs", "photo_data", "photo_data TEXT NOT NULL DEFAULT ''"},
 		{"checkin_logs", "ai_review", "ai_review TEXT NOT NULL DEFAULT ''"},
+		{"checkin_logs", "log_type", "log_type TEXT NOT NULL DEFAULT 'checkin'"},
 	}
 	for _, m := range migrations {
 		if err := s.ensureColumn(m[0], m[1], m[2]); err != nil {
@@ -1038,6 +1040,7 @@ type CheckinLogDTO struct {
 	HasPhoto       bool                 `json:"has_photo"`
 	PhotoURL       string               `json:"photo_url,omitempty"`
 	AIReview       *AIPhotoReviewResult `json:"ai_review,omitempty"`
+	LogType        string               `json:"log_type,omitempty"`
 	CheckinDate    string               `json:"checkin_date,omitempty"`
 	CreatedAt      int64                `json:"created_at"`
 }
@@ -1096,18 +1099,19 @@ type ChildSummaryDTO struct {
 }
 
 type ChildStateDTO struct {
-	Family          FamilyDTO         `json:"family"`
-	ChildCount      int               `json:"child_count"`
-	Child           ChildSummaryDTO   `json:"child"`
-	Tasks           []TaskDTO         `json:"tasks"`
-	TodayDoneIDs    []string          `json:"today_done_ids"`
-	TodayTaskCounts map[string]int    `json:"today_task_counts,omitempty"`
-	Logs            []CheckinLogDTO   `json:"logs"`
-	Owned           map[string]string `json:"owned"`
-	Pets            []ChildPetDTO     `json:"pets"`
-	Catalog         []Species         `json:"catalog"`
-	Polaroids       []PolaroidDTO     `json:"polaroids"`
-	Today           string            `json:"today"`
+	Family           FamilyDTO         `json:"family"`
+	ChildCount       int               `json:"child_count"`
+	Child            ChildSummaryDTO   `json:"child"`
+	Tasks            []TaskDTO         `json:"tasks"`
+	TodayDoneIDs     []string          `json:"today_done_ids"`
+	TodayTaskCounts  map[string]int    `json:"today_task_counts,omitempty"`
+	TodayPhotoCounts map[string]int    `json:"today_photo_counts,omitempty"`
+	Logs             []CheckinLogDTO   `json:"logs"`
+	Owned            map[string]string `json:"owned"`
+	Pets             []ChildPetDTO     `json:"pets"`
+	Catalog          []Species         `json:"catalog"`
+	Polaroids        []PolaroidDTO     `json:"polaroids"`
+	Today            string            `json:"today"`
 }
 
 type AppReleaseDTO struct {
@@ -1545,8 +1549,9 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 
 	logs := make([]CheckinLogDTO, 0)
 	todayCounts := make(map[string]int)
+	todayPhotoCounts := make(map[string]int)
 	_ = tx.Query(`
-		SELECT id, task_id, task_label, pts, actual_count, actual_duration, LENGTH(photo_data) > 0, checkin_date, created_at, COALESCE(ai_review, '')
+		SELECT id, task_id, task_label, pts, actual_count, actual_duration, LENGTH(photo_data) > 0, checkin_date, created_at, COALESCE(ai_review, ''), COALESCE(log_type, 'checkin')
 		FROM checkin_logs WHERE child_id = ? ORDER BY created_at ASC
 	`, func(r SQLiteRow) error {
 		id := r.String(0)
@@ -1563,9 +1568,18 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 				aiRev = &parsedRev
 			}
 		}
+		logType := strings.TrimSpace(r.String(10))
+		if logType == "" {
+			logType = "checkin"
+		}
 		cDate := r.String(7)
 		if cDate == todayStr && tid != "" {
-			todayCounts[tid]++
+			if logType == "checkin" {
+				todayCounts[tid]++
+			}
+			if hasPhoto {
+				todayPhotoCounts[tid]++
+			}
 		}
 		logs = append(logs, CheckinLogDTO{
 			ID:             id,
@@ -1577,6 +1591,7 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 			HasPhoto:       hasPhoto,
 			PhotoURL:       photoURL,
 			AIReview:       aiRev,
+			LogType:        logType,
 			CheckinDate:    cDate,
 			CreatedAt:      r.Int64(8),
 		})
@@ -1623,18 +1638,19 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 	}, familyID)
 
 	return &ChildStateDTO{
-		Family:          fam,
-		ChildCount:      childCount,
-		Child:           child,
-		Tasks:           tasks,
-		TodayDoneIDs:    todayDone,
-		TodayTaskCounts: todayCounts,
-		Logs:            logs,
-		Owned:           owned,
-		Pets:            pets,
-		Catalog:         catalog,
-		Polaroids:       polaroids,
-		Today:           todayStr,
+		Family:           fam,
+		ChildCount:       childCount,
+		Child:            child,
+		Tasks:            tasks,
+		TodayDoneIDs:     todayDone,
+		TodayTaskCounts:  todayCounts,
+		TodayPhotoCounts: todayPhotoCounts,
+		Logs:             logs,
+		Owned:            owned,
+		Pets:             pets,
+		Catalog:          catalog,
+		Polaroids:        polaroids,
+		Today:            todayStr,
 	}, nil
 }
 
@@ -1778,7 +1794,7 @@ func (s *Store) CheckinTask(familyID, childID, taskID, todayStr string, actualCo
 
 		maxAllowed := taskMaxCheckins(task)
 		var todayCount int
-		_ = tx.QueryRow("SELECT COUNT(*) FROM checkin_logs WHERE child_id = ? AND task_id = ? AND checkin_date = ?", func(r SQLiteRow) error {
+		_ = tx.QueryRow("SELECT COUNT(*) FROM checkin_logs WHERE child_id = ? AND task_id = ? AND checkin_date = ? AND COALESCE(log_type, 'checkin') = 'checkin'", func(r SQLiteRow) error {
 			todayCount = r.Int(0)
 			return nil
 		}, childID, taskID, todayStr)
@@ -1823,7 +1839,7 @@ func (s *Store) CheckinTask(familyID, childID, taskID, todayStr string, actualCo
 		logID := GenID("log_")
 
 		if _, err := tx.Exec(
-			"INSERT INTO checkin_logs (id, family_id, child_id, task_id, task_label, pts, actual_count, actual_duration, photo_data, checkin_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			"INSERT INTO checkin_logs (id, family_id, child_id, task_id, task_label, pts, actual_count, actual_duration, photo_data, log_type, checkin_date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'checkin', ?, ?)",
 			logID, familyID, childID, task.ID, task.Label, task.Pts, actualCount, actualDuration, cleanPhoto, todayStr, nowMs(),
 		); err != nil {
 			return err
@@ -1857,13 +1873,134 @@ func (s *Store) CheckinTask(familyID, childID, taskID, todayStr string, actualCo
 	return res, err
 }
 
+// UploadTaskPhoto 允许孩子在完成打卡后继续上传该任务的分享照片（直到达到当日 max_photos 上限），不重复发放成长值或虚增打卡次数。
+func (s *Store) UploadTaskPhoto(familyID, childID, taskID, todayStr, rawPhotoData string) (*CheckinResult, error) {
+	cleanPhoto, err := sanitizeCheckinPhotoData(rawPhotoData)
+	if err != nil {
+		return nil, err
+	}
+	if cleanPhoto == "" {
+		return nil, errors.New("请先拍一张照片哦")
+	}
+	var res *CheckinResult
+	err = s.db.WithTx(func(tx *Tx) error {
+		if err := tx.QueryRow("SELECT 1 FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+			return nil
+		}, childID, familyID); err != nil {
+			return errors.New("孩子档案不存在")
+		}
+
+		var task TaskDTO
+		if err := tx.QueryRow(`
+			SELECT t.id, t.family_id, t.emoji, t.label, t.pts, t.scope, t.task_type, t.duration_sec, t.target_count, t.timer_mode, t.require_photo, COALESCE(t.max_photos, 1), t.enabled, t.sort_order
+			FROM tasks t
+			WHERE t.id = ? AND t.family_id = ? AND t.enabled = 1
+			  AND (
+			    t.scope = 'all'
+			    OR EXISTS (SELECT 1 FROM task_assignments ta WHERE ta.task_id = t.id AND ta.child_id = ?)
+			  )
+		`, func(r SQLiteRow) error {
+			reqPhoto := r.Int(10) != 0
+			task = TaskDTO{
+				ID:           r.String(0),
+				FamilyID:     r.String(1),
+				Emoji:        r.String(2),
+				Label:        r.String(3),
+				Pts:          r.Int(4),
+				Scope:        r.String(5),
+				TaskType:     r.String(6),
+				DurationSec:  r.Int(7),
+				TargetCount:  r.Int(8),
+				TimerMode:    r.String(9),
+				RequirePhoto: reqPhoto,
+				MaxPhotos:    NormalizeTaskMaxPhotos(reqPhoto, r.Int(11)),
+				Enabled:      r.Int(12) != 0,
+				SortOrder:    r.Int(13),
+			}
+			return nil
+		}, taskID, familyID, childID); err != nil {
+			return errors.New("该任务未分配给你或已停用")
+		}
+		if !task.RequirePhoto {
+			return errors.New("该任务未开启拍照记录")
+		}
+
+		var todayCheckins int
+		_ = tx.QueryRow(
+			"SELECT COUNT(*) FROM checkin_logs WHERE child_id = ? AND task_id = ? AND checkin_date = ? AND COALESCE(log_type, 'checkin') = 'checkin'",
+			func(r SQLiteRow) error {
+				todayCheckins = r.Int(0)
+				return nil
+			}, childID, taskID, todayStr,
+		)
+		if todayCheckins <= 0 {
+			return errors.New("请先完成一次打卡再上传分享照片哦")
+		}
+
+		maxPhotos := taskMaxCheckins(task)
+		var todayPhotoCount int
+		_ = tx.QueryRow(
+			"SELECT COUNT(*) FROM checkin_logs WHERE child_id = ? AND task_id = ? AND checkin_date = ? AND LENGTH(photo_data) > 0",
+			func(r SQLiteRow) error {
+				todayPhotoCount = r.Int(0)
+				return nil
+			}, childID, taskID, todayStr,
+		)
+		if todayPhotoCount >= maxPhotos {
+			return fmt.Errorf("这项任务今天已经分享 %d/%d 张照片啦！", todayPhotoCount, maxPhotos)
+		}
+
+		var attachLogID string
+		_ = tx.QueryRow(
+			"SELECT id FROM checkin_logs WHERE child_id = ? AND task_id = ? AND checkin_date = ? AND COALESCE(log_type, 'checkin') = 'checkin' AND LENGTH(photo_data) = 0 ORDER BY created_at ASC LIMIT 1",
+			func(r SQLiteRow) error {
+				attachLogID = r.String(0)
+				return nil
+			}, childID, taskID, todayStr,
+		)
+
+		targetLogID := attachLogID
+		if targetLogID != "" {
+			if _, err := tx.Exec(
+				"UPDATE checkin_logs SET photo_data = ?, ai_review = '' WHERE id = ?",
+				cleanPhoto, targetLogID,
+			); err != nil {
+				return err
+			}
+		} else {
+			targetLogID = GenID("log_")
+			if _, err := tx.Exec(
+				"INSERT INTO checkin_logs (id, family_id, child_id, task_id, task_label, pts, actual_count, actual_duration, photo_data, log_type, checkin_date, created_at) VALUES (?, ?, ?, ?, ?, 0, NULL, NULL, ?, 'photo', ?, ?)",
+				targetLogID, familyID, childID, task.ID, task.Label, cleanPhoto, todayStr, nowMs(),
+			); err != nil {
+				return err
+			}
+		}
+
+		st, err := s.getChildStateLocked(tx, familyID, childID, todayStr)
+		if err != nil {
+			return err
+		}
+		res = &CheckinResult{
+			LogID:    targetLogID,
+			Task:     task,
+			Pts:      0,
+			HasPhoto: true,
+			PhotoURL: "/api/checkin-photo/" + targetLogID,
+			State:    st,
+		}
+		return nil
+	})
+	return res, err
+}
+
 func (s *Store) UndoLastCheckin(familyID, childID, todayStr string) (*CheckinLogDTO, *ChildStateDTO, error) {
 	var undone *CheckinLogDTO
 	var st *ChildStateDTO
 	err := s.db.WithTx(func(tx *Tx) error {
 		var last CheckinLogDTO
 		if err := tx.QueryRow(
-			"SELECT id, task_id, task_label, pts, actual_count, actual_duration, checkin_date, created_at FROM checkin_logs WHERE child_id = ? AND family_id = ? ORDER BY created_at DESC LIMIT 1",
+			"SELECT id, task_id, task_label, pts, actual_count, actual_duration, checkin_date, created_at FROM checkin_logs WHERE child_id = ? AND family_id = ? AND COALESCE(log_type, 'checkin') = 'checkin' ORDER BY created_at DESC LIMIT 1",
 			func(r SQLiteRow) error {
 				last = CheckinLogDTO{
 					ID:             r.String(0),
@@ -1923,7 +2060,7 @@ func (s *Store) ParentCheckin(familyID, childID, taskID, todayStr string) error 
 		}
 		maxAllowed := NormalizeTaskMaxPhotos(reqPhotoInt != 0, maxPhotosInt)
 		var todayCount int
-		_ = tx.QueryRow("SELECT COUNT(*) FROM checkin_logs WHERE child_id = ? AND task_id = ? AND checkin_date = ?", func(r SQLiteRow) error {
+		_ = tx.QueryRow("SELECT COUNT(*) FROM checkin_logs WHERE child_id = ? AND task_id = ? AND checkin_date = ? AND COALESCE(log_type, 'checkin') = 'checkin'", func(r SQLiteRow) error {
 			todayCount = r.Int(0)
 			return nil
 		}, childID, taskID, todayStr)
@@ -1935,7 +2072,7 @@ func (s *Store) ParentCheckin(familyID, childID, taskID, todayStr string) error 
 		}
 		logID := GenID("log_")
 		if _, err := tx.Exec(
-			"INSERT INTO checkin_logs (id, family_id, child_id, task_id, task_label, pts, actual_count, actual_duration, photo_data, checkin_date, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, '', ?, ?)",
+			"INSERT INTO checkin_logs (id, family_id, child_id, task_id, task_label, pts, actual_count, actual_duration, photo_data, log_type, checkin_date, created_at) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, '', 'checkin', ?, ?)",
 			logID, familyID, childID, taskID, label, pts, todayStr, nowMs(),
 		); err != nil {
 			return err
@@ -1953,7 +2090,7 @@ func (s *Store) UndoTaskCheckin(familyID, childID, taskID, todayStr string) (*Ch
 	err := s.db.WithTx(func(tx *Tx) error {
 		var last CheckinLogDTO
 		if err := tx.QueryRow(
-			"SELECT id, task_id, task_label, pts, checkin_date, created_at FROM checkin_logs WHERE child_id = ? AND family_id = ? AND task_id = ? AND checkin_date = ? ORDER BY created_at DESC LIMIT 1",
+			"SELECT id, task_id, task_label, pts, checkin_date, created_at FROM checkin_logs WHERE child_id = ? AND family_id = ? AND task_id = ? AND checkin_date = ? AND COALESCE(log_type, 'checkin') = 'checkin' ORDER BY created_at DESC LIMIT 1",
 			func(r SQLiteRow) error {
 				last = CheckinLogDTO{
 					ID:          r.String(0),
@@ -2030,6 +2167,7 @@ func (s *Store) GetParentCheckinLogs(familyID, childID, period, dateStr string) 
 		HasPhoto       bool                 `json:"has_photo"`
 		PhotoURL       string               `json:"photo_url,omitempty"`
 		AIReview       *AIPhotoReviewResult `json:"ai_review,omitempty"`
+		LogType        string               `json:"log_type,omitempty"`
 		CheckinDate    string               `json:"checkin_date"`
 		CreatedAt      int64                `json:"created_at"`
 	}
@@ -2041,7 +2179,7 @@ func (s *Store) GetParentCheckinLogs(familyID, childID, period, dateStr string) 
 		q := `
 			SELECT cl.id, cl.child_id, COALESCE(c.name, '孩子'), cl.task_id, cl.task_label, cl.pts,
 			       cl.actual_count, cl.actual_duration, LENGTH(cl.photo_data) > 0, cl.checkin_date, cl.created_at,
-			       COALESCE(cl.ai_review, '')
+			       COALESCE(cl.ai_review, ''), COALESCE(cl.log_type, 'checkin')
 			FROM checkin_logs cl
 			LEFT JOIN children c ON c.id = cl.child_id
 			WHERE cl.family_id = ? AND cl.checkin_date >= ? AND cl.checkin_date <= ?`
@@ -2066,6 +2204,10 @@ func (s *Store) GetParentCheckinLogs(familyID, childID, period, dateStr string) 
 					aiRev = &parsed
 				}
 			}
+			logType := strings.TrimSpace(r.String(12))
+			if logType == "" {
+				logType = "checkin"
+			}
 			row := logRow{
 				ID:             id,
 				ChildID:        r.String(1),
@@ -2078,6 +2220,7 @@ func (s *Store) GetParentCheckinLogs(familyID, childID, period, dateStr string) 
 				HasPhoto:       hasPhoto,
 				PhotoURL:       photoURL,
 				AIReview:       aiRev,
+				LogType:        logType,
 				CheckinDate:    r.String(9),
 				CreatedAt:      r.Int64(10),
 			}
@@ -2089,7 +2232,9 @@ func (s *Store) GetParentCheckinLogs(familyID, childID, period, dateStr string) 
 				summaryMap[row.TaskLabel] = sm
 				summaryOrder = append(summaryOrder, row.TaskLabel)
 			}
-			sm.Count++
+			if logType != "photo" {
+				sm.Count++
+			}
 			sm.TotalPts += row.Pts
 			if row.ActualDuration != nil {
 				sm.TotalDuration += *row.ActualDuration
@@ -2723,7 +2868,7 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 		for _, c := range rawKids {
 			myTasks, _ := s.getTasksForChildLocked(tx, familyID, c.id, todayStr)
 			todayCounts := make(map[string]int)
-			_ = tx.Query("SELECT task_id FROM checkin_logs WHERE child_id = ? AND checkin_date = ?", func(r SQLiteRow) error {
+			_ = tx.Query("SELECT task_id FROM checkin_logs WHERE child_id = ? AND checkin_date = ? AND COALESCE(log_type, 'checkin') = 'checkin'", func(r SQLiteRow) error {
 				tid := r.String(0)
 				if tid != "" {
 					todayCounts[tid]++
@@ -5502,6 +5647,7 @@ func (s *Store) migrateCheckinLogsMultiCheckin() error {
 				actual_duration INTEGER,
 				photo_data TEXT NOT NULL DEFAULT '',
 				ai_review TEXT NOT NULL DEFAULT '',
+				log_type TEXT NOT NULL DEFAULT 'checkin',
 				checkin_date TEXT NOT NULL,
 				created_at INTEGER NOT NULL
 			)
@@ -5509,8 +5655,8 @@ func (s *Store) migrateCheckinLogsMultiCheckin() error {
 			return err
 		}
 		if _, err := tx.Exec(`
-			INSERT INTO checkin_logs_new (id, family_id, child_id, task_id, task_label, pts, actual_count, actual_duration, photo_data, ai_review, checkin_date, created_at)
-			SELECT id, family_id, child_id, task_id, task_label, pts, actual_count, actual_duration, COALESCE(photo_data, ''), COALESCE(ai_review, ''), checkin_date, created_at
+			INSERT INTO checkin_logs_new (id, family_id, child_id, task_id, task_label, pts, actual_count, actual_duration, photo_data, ai_review, log_type, checkin_date, created_at)
+			SELECT id, family_id, child_id, task_id, task_label, pts, actual_count, actual_duration, COALESCE(photo_data, ''), COALESCE(ai_review, ''), COALESCE(log_type, 'checkin'), checkin_date, created_at
 			FROM checkin_logs
 		`); err != nil {
 			return err

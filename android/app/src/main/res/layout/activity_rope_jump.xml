@@ -276,6 +276,7 @@
             app:layout_constraintTop_toTopOf="parent">
 
             <LinearLayout
+                android:id="@+id/settlementTopTextCol"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
@@ -306,6 +307,7 @@
                 android:id="@+id/tvSettleRecordTag"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
                 android:background="#F59E0B"
                 android:paddingHorizontal="10dp"
                 android:paddingVertical="4dp"
@@ -332,6 +334,7 @@
             app:layout_constraintStart_toStartOf="parent">
 
             <LinearLayout
+                android:id="@+id/settlementMetricsRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
@@ -347,6 +350,7 @@
                     android:textStyle="bold" />
 
                 <LinearLayout
+                    android:id="@+id/settlementMetaCol"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"

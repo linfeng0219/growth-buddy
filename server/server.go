@@ -1100,6 +1100,26 @@ func (a *AppServer) handleChildAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if m == http.MethodPost && p == "/api/child/checkin-photo" {
+		body, err := readJSONMap(r, 4*1024*1024)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		todayStr := sanitizeDate(mapStr(body, "date"))
+		rawPhoto := mapStr(body, "photoData")
+		res, err := a.store.UploadTaskPhoto(auth.FamilyID, targetChildID, mapStr(body, "taskId"), todayStr, rawPhoto)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		if res.HasPhoto {
+			a.launchCheckinPhotoAutoReview(auth.FamilyID, res.LogID)
+		}
+		writeJSON(w, 200, res)
+		return
+	}
+
 	if m == http.MethodPost && p == "/api/child/undo" {
 		body, err := readJSONMap(r, 0)
 		if err != nil {

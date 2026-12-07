@@ -10,15 +10,19 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.os.Bundle
 import android.os.CountDownTimer
 import android.os.SystemClock
 import android.util.Size
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.constraintlayout.widget.ConstraintSet
@@ -205,12 +209,119 @@ class RopeJumpActivity : AppCompatActivity() {
         binding.scoreDivider.layoutParams = divLp
         cs.applyTo(binding.ropeRootLayout)
 
-        // 结算卡片在平板大屏限宽居中，防止过宽
+        applySettlementResponsiveLayout(m)
+    }
+
+    private fun applySettlementResponsiveLayout(m: ResponsiveUi.Metrics) {
+        val dp = { v: Int -> ResponsiveUi.dp(this, v) }
+        val spec = RopeSettlementLayout.computeUiSpec(m)
+        updateSettlementPhotoScaleType(m)
+
         val settleCs = ConstraintSet()
         settleCs.clone(binding.settlementOverlay)
-        settleCs.constrainMaxWidth(R.id.settlementTopPill, dp(if (m.isTablet) 720 else 1200))
-        settleCs.constrainMaxWidth(R.id.settlementBottomCard, dp(if (m.isTablet) 680 else 1200))
+
+        val textColLp = binding.settlementTopTextCol.layoutParams as LinearLayout.LayoutParams
+        val tagLp = binding.tvSettleRecordTag.layoutParams as LinearLayout.LayoutParams
+        val metaColLp = binding.settlementMetaCol.layoutParams as LinearLayout.LayoutParams
+
+        if (spec.isSideFloating) {
+            val edgeMargin = dp(14)
+            // 左上角悬浮徽章：仅占左上侧边空余，完全让出中央人像头部与全身区域
+            settleCs.clear(R.id.settlementTopPill, ConstraintSet.BOTTOM)
+            settleCs.connect(R.id.settlementTopPill, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START, edgeMargin)
+            settleCs.connect(R.id.settlementTopPill, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END, edgeMargin)
+            settleCs.connect(R.id.settlementTopPill, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP, edgeMargin)
+            settleCs.setHorizontalBias(R.id.settlementTopPill, 0f)
+            settleCs.constrainWidth(R.id.settlementTopPill, ConstraintSet.MATCH_CONSTRAINT)
+            settleCs.constrainMaxWidth(R.id.settlementTopPill, dp(spec.topPillMaxWidthDp))
+
+            binding.settlementTopPill.orientation = LinearLayout.VERTICAL
+            binding.settlementTopPill.gravity = Gravity.START
+            textColLp.width = ViewGroup.LayoutParams.MATCH_PARENT
+            textColLp.weight = 0f
+            binding.tvSettleTask.maxLines = 2
+            tagLp.marginStart = 0
+            tagLp.topMargin = dp(6)
+
+            // 右侧边侧悬浮结算卡：停靠右边缘空余区域，竖向紧凑排列指标与确认按钮
+            settleCs.connect(R.id.settlementBottomCard, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START, edgeMargin)
+            settleCs.connect(R.id.settlementBottomCard, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END, edgeMargin)
+            settleCs.connect(R.id.settlementBottomCard, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP, edgeMargin)
+            settleCs.connect(R.id.settlementBottomCard, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM, edgeMargin)
+            settleCs.setHorizontalBias(R.id.settlementBottomCard, 1f)
+            settleCs.setVerticalBias(R.id.settlementBottomCard, 0.90f)
+            settleCs.constrainWidth(R.id.settlementBottomCard, ConstraintSet.MATCH_CONSTRAINT)
+            settleCs.constrainMaxWidth(R.id.settlementBottomCard, dp(spec.sideCardWidthDp))
+
+            binding.settlementMetricsRow.orientation = LinearLayout.VERTICAL
+            binding.settlementMetricsRow.gravity = Gravity.START
+            metaColLp.width = ViewGroup.LayoutParams.MATCH_PARENT
+            metaColLp.weight = 0f
+            metaColLp.marginStart = 0
+            metaColLp.topMargin = dp(4)
+        } else {
+            val portMargin = dp(12)
+            settleCs.clear(R.id.settlementTopPill, ConstraintSet.BOTTOM)
+            settleCs.connect(R.id.settlementTopPill, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START, portMargin)
+            settleCs.connect(R.id.settlementTopPill, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END, portMargin)
+            settleCs.connect(R.id.settlementTopPill, ConstraintSet.TOP, ConstraintSet.PARENT_ID, ConstraintSet.TOP, dp(10))
+            settleCs.setHorizontalBias(R.id.settlementTopPill, 0.5f)
+            settleCs.constrainWidth(R.id.settlementTopPill, ConstraintSet.MATCH_CONSTRAINT)
+            settleCs.constrainMaxWidth(R.id.settlementTopPill, dp(spec.topPillMaxWidthDp))
+
+            binding.settlementTopPill.orientation = LinearLayout.HORIZONTAL
+            binding.settlementTopPill.gravity = Gravity.CENTER_VERTICAL
+            textColLp.width = 0
+            textColLp.weight = 1f
+            binding.tvSettleTask.maxLines = 1
+            tagLp.marginStart = dp(8)
+            tagLp.topMargin = 0
+
+            settleCs.clear(R.id.settlementBottomCard, ConstraintSet.TOP)
+            settleCs.connect(R.id.settlementBottomCard, ConstraintSet.START, ConstraintSet.PARENT_ID, ConstraintSet.START, portMargin)
+            settleCs.connect(R.id.settlementBottomCard, ConstraintSet.END, ConstraintSet.PARENT_ID, ConstraintSet.END, portMargin)
+            settleCs.connect(R.id.settlementBottomCard, ConstraintSet.BOTTOM, ConstraintSet.PARENT_ID, ConstraintSet.BOTTOM, portMargin)
+            settleCs.setHorizontalBias(R.id.settlementBottomCard, 0.5f)
+            settleCs.constrainWidth(R.id.settlementBottomCard, ConstraintSet.MATCH_CONSTRAINT)
+            settleCs.constrainMaxWidth(R.id.settlementBottomCard, dp(spec.sideCardWidthDp))
+
+            binding.settlementMetricsRow.orientation = LinearLayout.HORIZONTAL
+            binding.settlementMetricsRow.gravity = Gravity.CENTER_VERTICAL
+            metaColLp.width = 0
+            metaColLp.weight = 1f
+            metaColLp.marginStart = dp(14)
+            metaColLp.topMargin = 0
+        }
+
+        binding.settlementTopTextCol.layoutParams = textColLp
+        binding.tvSettleRecordTag.layoutParams = tagLp
+        binding.settlementMetaCol.layoutParams = metaColLp
+        binding.tvSettleCount.setTextSize(TypedValue.COMPLEX_UNIT_SP, spec.countTextSizeSp)
+        binding.btnConfirmSettlement.setTextSize(TypedValue.COMPLEX_UNIT_SP, spec.buttonTextSizeSp)
+        binding.settlementTopPill.background = makeSettlementCardBg("#CC141E2E", "#4494A3B8", 14f)
+        binding.settlementBottomCard.background = makeSettlementCardBg("#DE141E2E", "#6694A3B8", 18f)
         settleCs.applyTo(binding.settlementOverlay)
+    }
+
+    private fun updateSettlementPhotoScaleType(m: ResponsiveUi.Metrics) {
+        val bmp = settlementPreviewBmp
+        binding.ivSettlementPhoto.scaleType = if (
+            bmp != null &&
+            ((m.isLandscape && bmp.height > bmp.width) || (!m.isLandscape && bmp.width > bmp.height))
+        ) {
+            ImageView.ScaleType.FIT_CENTER
+        } else {
+            ImageView.ScaleType.CENTER_CROP
+        }
+    }
+
+    private fun makeSettlementCardBg(fillHex: String, strokeHex: String, radiusDp: Float): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusDp * resources.displayMetrics.density
+            setColor(Color.parseColor(fillHex))
+            setStroke(ResponsiveUi.dp(this@RopeJumpActivity, 1), Color.parseColor(strokeHex))
+        }
     }
 
     private fun parseTaskExtras() {
@@ -493,6 +604,7 @@ class RopeJumpActivity : AppCompatActivity() {
             }
         }
         binding.ivSettlementPhoto.setImageBitmap(settlementPreviewBmp)
+        applySettlementResponsiveLayout(ResponsiveUi.metrics(this))
 
         binding.tvSettleTask.text = "🪢 $taskLabel$who"
         binding.tvSettleTime.text = "打卡时间：$checkinTimeStr"
@@ -551,16 +663,14 @@ class RopeJumpActivity : AppCompatActivity() {
             val targetH: Int
             val outBmp: Bitmap
             if (previewBmp != null && previewBmp.width > 0 && previewBmp.height > 0) {
-                val maxW = 720
-                if (previewBmp.width > maxW) {
-                    targetW = maxW
-                    targetH = (previewBmp.height.toFloat() * maxW / previewBmp.width).toInt().coerceAtLeast(320)
-                    outBmp = Bitmap.createScaledBitmap(previewBmp, targetW, targetH, true)
+                val (dstW, dstH) = RopeSettlementLayout.computePhotoTargetSize(previewBmp.width, previewBmp.height)
+                targetW = dstW
+                targetH = dstH
+                outBmp = if (dstW != previewBmp.width || dstH != previewBmp.height) {
+                    Bitmap.createScaledBitmap(previewBmp, targetW, targetH, true)
                         .copy(Bitmap.Config.ARGB_8888, true)
                 } else {
-                    targetW = previewBmp.width
-                    targetH = previewBmp.height
-                    outBmp = previewBmp.copy(Bitmap.Config.ARGB_8888, true)
+                    previewBmp.copy(Bitmap.Config.ARGB_8888, true)
                 }
             } else {
                 targetW = 720
@@ -571,8 +681,8 @@ class RopeJumpActivity : AppCompatActivity() {
             }
 
             val canvas = Canvas(outBmp)
-            val s = targetW / 720f
-            val pad = 20f * s
+            val spec = RopeSettlementLayout.computePhotoOverlaySpec(targetW, targetH)
+            val s = spec.scale
 
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.parseColor("#D4141E2E")
@@ -583,73 +693,40 @@ class RopeJumpActivity : AppCompatActivity() {
                 style = Paint.Style.STROKE
                 strokeWidth = 2.5f * s
             }
-
-            // 1. 顶部超薄信息条（位于人物头部上方安全区）
-            val topBarH = 62f * s
-            val topRect = RectF(pad, pad, targetW - pad, pad + topBarH)
-            canvas.drawRoundRect(topRect, 16f * s, 16f * s, bgPaint)
-            val topTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#FFFFFF")
-                textSize = 22f * s
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
-            val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#CBD5E1")
-                textSize = 19f * s
-                textAlign = Paint.Align.RIGHT
-            }
             val who = if (childName.isNotBlank()) " · $childName" else ""
-            canvas.drawText("🪢 $taskLabel$who", topRect.left + 18f * s, topRect.top + 40f * s, topTitlePaint)
-            canvas.drawText(checkinTimeStr, topRect.right - 18f * s, topRect.top + 39f * s, timePaint)
-
-            // 2. 如破历史纪录，在四角边缘安全区绘制礼花（完全避开中央人脸）
-            if (isNewRecord) {
-                FireworksView.drawCornerFireworksOnBitmap(canvas, targetW.toFloat(), targetH.toFloat())
-            }
-
-            // 3. 底部紧凑结算条（紧贴底边，不遮挡人脸与上半身）
-            val bannerH = 148f * s
-            val botTop = (targetH - bannerH - pad).coerceAtLeast(topRect.bottom + pad)
-            val cardRect = RectF(pad, botTop, targetW - pad, botTop + bannerH)
-            canvas.drawRoundRect(cardRect, 20f * s, 20f * s, bgPaint)
-            canvas.drawRoundRect(cardRect, 20f * s, 20f * s, borderPaint)
-
-            val countPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#FFD166")
-                textSize = 46f * s
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
-            val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.parseColor("#F8FAFC")
-                textSize = 21f * s
-            }
-            val recordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = if (isNewRecord) Color.parseColor("#FDE68A") else Color.parseColor("#BAE6FD")
-                textSize = 21f * s
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
-
-            canvas.drawText("${finalCount} 个", cardRect.left + 22f * s, cardRect.top + 56f * s, countPaint)
-            val countW = countPaint.measureText("${finalCount} 个")
-            canvas.drawText(
-                "用时 ${durationSec} 秒 · 目标 ${targetCount} 个",
-                cardRect.left + 22f * s + countW + 18f * s,
-                cardRect.top + 48f * s,
-                subPaint
-            )
+            val titleText = "🪢 $taskLabel$who"
             val bestText = if (isNewRecord) {
-                if (prevBestCount > 0) "🎆 打破纪录！最高纪录：${displayBest} 个（原 ${prevBestCount} 个）"
+                if (prevBestCount > 0) "🎆 打破纪录！最高：${displayBest} 个（原 ${prevBestCount}）"
                 else "🎆 新最高纪录：${displayBest} 个！"
             } else {
                 "🏆 历史最高纪录：${displayBest} 个"
             }
-            canvas.drawText(bestText, cardRect.left + 22f * s, cardRect.top + 96f * s, recordPaint)
-            canvas.drawText(
-                "打卡时间：$checkinTimeStr",
-                cardRect.left + 22f * s,
-                cardRect.top + 128f * s,
-                subPaint
-            )
+
+            if (spec.isSideFloating) {
+                drawSideFloatingSummaryOverlays(
+                    canvas = canvas,
+                    spec = spec,
+                    bgPaint = bgPaint,
+                    borderPaint = borderPaint,
+                    titleText = titleText,
+                    checkinTimeStr = checkinTimeStr,
+                    finalCount = finalCount,
+                    isNewRecord = isNewRecord,
+                    bestText = bestText
+                )
+            } else {
+                drawPortraitSummaryOverlays(
+                    canvas = canvas,
+                    spec = spec,
+                    bgPaint = bgPaint,
+                    borderPaint = borderPaint,
+                    titleText = titleText,
+                    checkinTimeStr = checkinTimeStr,
+                    finalCount = finalCount,
+                    isNewRecord = isNewRecord,
+                    bestText = bestText
+                )
+            }
 
             val file = File(cacheDir, "rope_snap_${System.currentTimeMillis()}.jpg")
             FileOutputStream(file).use { fos ->
@@ -659,6 +736,169 @@ class RopeJumpActivity : AppCompatActivity() {
             file.absolutePath
         } catch (_: Exception) {
             ""
+        }
+    }
+
+    private fun drawPortraitSummaryOverlays(
+        canvas: Canvas,
+        spec: RopeSettlementLayout.PhotoOverlaySpec,
+        bgPaint: Paint,
+        borderPaint: Paint,
+        titleText: String,
+        checkinTimeStr: String,
+        finalCount: Int,
+        isNewRecord: Boolean,
+        bestText: String
+    ) {
+        val s = spec.scale
+        val pad = spec.pad
+        val targetW = spec.targetWidth.toFloat()
+        val targetH = spec.targetHeight.toFloat()
+
+        // 1. 顶部超薄信息条（位于人物头部上方安全区）
+        val topRect = spec.topPillBox.toRectF()
+        canvas.drawRoundRect(topRect, 16f * s, 16f * s, bgPaint)
+        val topTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FFFFFF")
+            textSize = 22f * s
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CBD5E1")
+            textSize = 19f * s
+            textAlign = Paint.Align.RIGHT
+        }
+        val timeW = timePaint.measureText(checkinTimeStr)
+        val safeTitle = RopeSettlementLayout.ellipsizeText(
+            titleText,
+            topTitlePaint,
+            (topRect.width() - timeW - 48f * s).coerceAtLeast(80f * s)
+        )
+        canvas.drawText(safeTitle, topRect.left + 18f * s, topRect.top + 40f * s, topTitlePaint)
+        canvas.drawText(checkinTimeStr, topRect.right - 18f * s, topRect.top + 39f * s, timePaint)
+
+        // 2. 如破历史纪录，在四角边缘安全区绘制礼花（完全避开中央人脸）
+        if (isNewRecord) {
+            FireworksView.drawCornerFireworksOnBitmap(canvas, targetW, targetH)
+        }
+
+        // 3. 底部紧凑结算条（紧贴底边，不遮挡人脸与上半身）
+        val bannerH = 148f * s
+        val botTop = (targetH - bannerH - pad).coerceAtLeast(topRect.bottom + pad)
+        val cardRect = RectF(pad, botTop, targetW - pad, botTop + bannerH)
+        canvas.drawRoundRect(cardRect, 20f * s, 20f * s, bgPaint)
+        canvas.drawRoundRect(cardRect, 20f * s, 20f * s, borderPaint)
+
+        val countPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FFD166")
+            textSize = 46f * s
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#F8FAFC")
+            textSize = 21f * s
+        }
+        val recordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isNewRecord) Color.parseColor("#FDE68A") else Color.parseColor("#BAE6FD")
+            textSize = 21f * s
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+
+        canvas.drawText("${finalCount} 个", cardRect.left + 22f * s, cardRect.top + 56f * s, countPaint)
+        val countW = countPaint.measureText("${finalCount} 个")
+        canvas.drawText(
+            "用时 ${durationSec} 秒 · 目标 ${targetCount} 个",
+            cardRect.left + 22f * s + countW + 18f * s,
+            cardRect.top + 48f * s,
+            subPaint
+        )
+        canvas.drawText(bestText, cardRect.left + 22f * s, cardRect.top + 96f * s, recordPaint)
+        canvas.drawText(
+            "打卡时间：$checkinTimeStr",
+            cardRect.left + 22f * s,
+            cardRect.top + 128f * s,
+            subPaint
+        )
+    }
+
+    private fun drawSideFloatingSummaryOverlays(
+        canvas: Canvas,
+        spec: RopeSettlementLayout.PhotoOverlaySpec,
+        bgPaint: Paint,
+        borderPaint: Paint,
+        titleText: String,
+        checkinTimeStr: String,
+        finalCount: Int,
+        isNewRecord: Boolean,
+        bestText: String
+    ) {
+        val s = spec.scale
+        val pad = spec.pad
+        val targetW = spec.targetWidth.toFloat()
+        val targetH = spec.targetHeight.toFloat()
+
+        // 1. 左上角紧凑任务徽章，让出中央区域
+        val topRect = spec.topPillBox.toRectF()
+        canvas.drawRoundRect(topRect, 14f * s, 14f * s, bgPaint)
+        val pillInnerW = (topRect.width() - 28f * s).coerceAtLeast(60f * s)
+        val topTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FFFFFF")
+            textSize = 16.5f * s
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val timePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CBD5E1")
+            textSize = 13.5f * s
+        }
+        canvas.drawText(
+            RopeSettlementLayout.ellipsizeText(titleText, topTitlePaint, pillInnerW),
+            topRect.left + 14f * s,
+            topRect.top + 25f * s,
+            topTitlePaint
+        )
+        canvas.drawText(
+            RopeSettlementLayout.ellipsizeText(checkinTimeStr, timePaint, pillInnerW),
+            topRect.left + 14f * s,
+            topRect.top + 47f * s,
+            timePaint
+        )
+
+        // 2. 如破历史纪录，仅在四角边缘燃放礼花
+        if (isNewRecord) {
+            FireworksView.drawCornerFireworksOnBitmap(canvas, targetW, targetH)
+        }
+
+        // 3. 右下侧边悬浮结果卡：停靠右侧空白区，避免遮挡中间人像
+        val cardInnerW = (spec.sideCardWidth - 32f * s).coerceAtLeast(80f * s)
+        val countPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FFD166")
+            textSize = 33f * s
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#F8FAFC")
+            textSize = 14.5f * s
+        }
+        val recordPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = if (isNewRecord) Color.parseColor("#FDE68A") else Color.parseColor("#BAE6FD")
+            textSize = 14.5f * s
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val recordLines = RopeSettlementLayout.wrapTextLines(bestText, recordPaint, cardInnerW, maxLines = 2)
+        val lineStep = 20f * s
+        val cardH = 98f * s + recordLines.size * lineStep
+        val cardBottom = targetH - pad
+        val cardTop = (cardBottom - cardH).coerceAtLeast(pad)
+        val cardRect = RectF(spec.sideCardLeft, cardTop, spec.sideCardRight, cardBottom)
+        canvas.drawRoundRect(cardRect, 18f * s, 18f * s, bgPaint)
+        canvas.drawRoundRect(cardRect, 18f * s, 18f * s, borderPaint)
+
+        val textX = cardRect.left + 16f * s
+        canvas.drawText("${finalCount} 个", textX, cardRect.top + 42f * s, countPaint)
+        val subText = RopeSettlementLayout.ellipsizeText("用时 ${durationSec} 秒 · 目标 ${targetCount} 个", subPaint, cardInnerW)
+        canvas.drawText(subText, textX, cardRect.top + 70f * s, subPaint)
+        recordLines.forEachIndexed { idx, line ->
+            canvas.drawText(line, textX, cardRect.top + 96f * s + idx * lineStep, recordPaint)
         }
     }
 

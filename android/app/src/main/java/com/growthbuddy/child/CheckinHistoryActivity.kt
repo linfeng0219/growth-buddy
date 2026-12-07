@@ -241,7 +241,8 @@ class CheckinHistoryActivity : AppCompatActivity() {
                         photoUrl = l.optString("photo_url", ""),
                         checkinDate = l.optString("checkin_date", ""),
                         aiReviewComment = l.optJSONObject("ai_review")?.optString("comment", "") ?: "",
-                        createdAt = l.optLong("created_at", 0L)
+                        createdAt = l.optLong("created_at", 0L),
+                        logType = l.optString("log_type", "checkin").ifBlank { "checkin" }
                     )
                 )
             }
@@ -331,10 +332,11 @@ class CheckinHistoryActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
             topRow.addView(TextView(this).apply {
-                text = "+${log.pts} 成长值"
+                val isPhotoOnly = log.logType == "photo" || log.pts <= 0
+                text = if (isPhotoOnly) "📷 分享瞬间" else "+${log.pts} 成长值"
                 textSize = 12.5f
                 setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.parseColor("#E8913A"))
+                setTextColor(Color.parseColor(if (isPhotoOnly) "#2F6B4F" else "#E8913A"))
             })
             card.addView(topRow)
 

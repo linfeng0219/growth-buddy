@@ -1116,6 +1116,8 @@ class MainActivity : AppCompatActivity() {
             val done = st.todayDoneIds.contains(t.id) || curCnt >= maxP
             val isRope = t.taskType == "rope_jump"
             val taskPhotos = todayPhotosByTask[t.id].orEmpty()
+            val photoCnt = maxOf(taskPhotos.size, st.todayPhotoCounts[t.id] ?: 0)
+            val canShareMorePhotos = t.requirePhoto && curCnt > 0 && photoCnt < t.maxPhotos
             val photoUrl = taskPhotos.lastOrNull()?.photoUrl
 
             val card = LinearLayout(this).apply {
@@ -1176,13 +1178,18 @@ class MainActivity : AppCompatActivity() {
             leftCol.addView(titleRow)
 
             val subText = when {
-                done && taskPhotos.isNotEmpty() -> "📷 今日已完成（共 ${taskPhotos.size} 张照片） · 点击查看照片"
+                done && canShareMorePhotos && taskPhotos.isEmpty() ->
+                    "🎉 已打完卡 · 点击拍照分享成功与汗水 ($photoCnt/${t.maxPhotos})"
+                done && canShareMorePhotos ->
+                    "🎉 已打完卡（已分享 $photoCnt/${t.maxPhotos} 张） · 点击继续晒照"
+                done && taskPhotos.isNotEmpty() ->
+                    "🎉 今日已完成（共 ${taskPhotos.size} 张瞬间） · 点击查看照片"
                 done -> "今日已完成！"
                 isRope -> "🪢 AI 跳绳：${t.durationSec} 秒跳够 ${t.targetCount} 个 · 点击开启镜头"
-                t.timerMode == "countdown" -> "⏱️ 倒计时 ${(t.durationSec / 60).coerceAtLeast(1)} 分钟${if (t.requirePhoto) " · 支持拍照" else ""} · 点击开始专注"
-                t.timerMode == "countup" -> "⏱️ 正计时专注${if (t.requirePhoto) " · 支持拍照" else ""} · 点击开始计时"
-                t.requirePhoto && maxP > 1 -> "📷 今日已打卡 $curCnt/$maxP 次 · 可继续拍照或直接打卡"
-                t.requirePhoto -> "📷 支持拍照留证（不强制，可直接打卡）"
+                t.timerMode == "countdown" -> "⏱️ 倒计时 ${(t.durationSec / 60).coerceAtLeast(1)} 分钟${if (t.requirePhoto) " · 可拍照分享" else ""} · 点击开始专注"
+                t.timerMode == "countup" -> "⏱️ 正计时专注${if (t.requirePhoto) " · 可拍照分享" else ""} · 点击开始计时"
+                t.requirePhoto && maxP > 1 -> "📷 今日已打卡 $curCnt/$maxP 次（已晒 $photoCnt/${t.maxPhotos} 张）· 可继续晒照或直接打卡"
+                t.requirePhoto -> "📷 可拍照分享成功与汗水（不强制，可直接打卡）"
                 t.scope == "selected" -> "⭐ 专属任务 · 点击直接打卡喂宠"
                 else -> "✨ 点击直接完成打卡喂宠"
             }
@@ -1191,6 +1198,7 @@ class MainActivity : AppCompatActivity() {
                 textSize = 12f
                 setTextColor(
                     when {
+                        done && canShareMorePhotos -> 0xFFC56C14.toInt()
                         done && taskPhotos.isNotEmpty() -> 0xFF2F6B4F.toInt()
                         isRope && !done -> 0xFFB86511.toInt()
                         else -> 0xFF8A7E6E.toInt()
@@ -1202,6 +1210,7 @@ class MainActivity : AppCompatActivity() {
 
             val ptsTv = TextView(this).apply {
                 text = when {
+                    done && canShareMorePhotos -> "📷 晒照 ($photoCnt/${t.maxPhotos})"
                     done -> if (taskPhotos.isNotEmpty()) "📷 查看(${taskPhotos.size})" else "已领"
                     !isRope && t.timerMode == "none" && !t.requirePhoto -> "✓ 打卡 +${t.pts}"
                     maxP > 1 -> "$curCnt/$maxP · +${t.pts}"
@@ -1211,6 +1220,7 @@ class MainActivity : AppCompatActivity() {
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(
                     when {
+                        done && canShareMorePhotos -> 0xFFC56C14.toInt()
                         done -> 0xFF2F6B4F.toInt()
                         !isRope && t.timerMode == "none" && !t.requirePhoto -> Color.WHITE
                         else -> 0xFFC56C14.toInt()
@@ -1220,6 +1230,7 @@ class MainActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     cornerRadius = dp(99).toFloat()
                     when {
+                        done && canShareMorePhotos -> setColor(0xFFFDF0DF.toInt())
                         done -> setColor(Color.WHITE)
                         !isRope && t.timerMode == "none" && !t.requirePhoto -> setColor(0xFF2F6B4F.toInt())
                         else -> setColor(0xFFFDF0DF.toInt())
@@ -1228,7 +1239,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             card.addView(leftCol)
-            if (!done && taskPhotos.isNotEmpty()) {
+            if (taskPhotos.isNotEmpty() && (!done || canShareMorePhotos)) {
                 val previewChip = TextView(this).apply {
                     text = "📷 ${taskPhotos.size}张"
                     textSize = 11.5f
@@ -1237,13 +1248,13 @@ class MainActivity : AppCompatActivity() {
                     setPadding(dp(9), dp(5), dp(9), dp(5))
                     background = GradientDrawable().apply {
                         cornerRadius = dp(99).toFloat()
-                        setColor(0xFFEAF5EE.toInt())
+                        setColor(if (done) Color.WHITE else 0xFFEAF5EE.toInt())
                     }
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.WRAP_CONTENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     ).apply { marginEnd = dp(6) }
-                    setOnClickListener { showCheckinPhotosDialog(t.label, taskPhotos) }
+                    setOnClickListener { showCheckinPhotosDialog(t, taskPhotos) }
                 }
                 card.addView(previewChip)
             }
@@ -1274,9 +1285,12 @@ class MainActivity : AppCompatActivity() {
                     ptsTv.setOnClickListener { submitCheckin(t.id, null, null, null) }
                 }
                 card.setOnClickListener { launchTaskFlow() }
+            } else if (canShareMorePhotos) {
+                ptsTv.setOnClickListener { showSharePhotoDialog(t) }
+                card.setOnClickListener { showSharePhotoDialog(t) }
             } else if (!photoUrl.isNullOrEmpty()) {
                 card.setOnClickListener {
-                    showCheckinPhotosDialog(t.label, taskPhotos)
+                    showCheckinPhotosDialog(t, taskPhotos)
                 }
             }
             binding.tasksContainer.addView(card)
@@ -1383,14 +1397,15 @@ class MainActivity : AppCompatActivity() {
 
         val maxP = task.effectiveMaxCheckins()
         val curCnt = state?.todayTaskCounts?.get(task.id) ?: 0
+        val curPhotos = state?.todayPhotoCounts?.get(task.id) ?: 0
         val descTv = TextView(this).apply {
             text = when {
                 actualCount != null ->
-                    "🎉 跳绳挑战达标（$actualCount 个）！\n可以拍一张照片留念，或直接完成打卡领 +${task.pts} 成长值。"
+                    "🎉 跳绳挑战达标（$actualCount 个）！\n拍一张照片记录你的坚持和汗水，或直接完成打卡领 +${task.pts} 成长值。"
                 maxP > 1 ->
-                    "今天已完成 $curCnt/$maxP 次打卡！\n你可以再拍一张成果照片留念，也可以不拍照直接完成这次打卡。"
+                    "今天已完成 $curCnt/$maxP 次打卡（已晒 $curPhotos/${task.maxPhotos} 张）！\n可以拍一张成果照分享成功、记录汗水，也可以不拍照直接完成这次打卡。"
                 else ->
-                    "你可以拍一张作业或完成成果的照片给爸妈看，也可以不拍照直接完成打卡！"
+                    "可以拍一张照片分享你的成功、记录努力的汗水；也可以先直接打卡，打完卡随时再补传照片！"
             }
             textSize = 13.5f
             setTextColor(0xFF5C5347.toInt())
@@ -1416,7 +1431,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(previewIv)
 
         val btnCamera = Button(this).apply {
-            text = "📷 拍照留证（拍成果给爸妈看）"
+            text = "📷 拍照分享瞬间（记录努力与汗水）"
             textSize = 14f
             setAllCaps(false)
             setTextColor(Color.WHITE)
@@ -1474,10 +1489,113 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun showCheckinPhotosDialog(taskLabel: String, photos: List<CheckinLog>) {
+    private fun showSharePhotoDialog(task: TaskItem) {
+        var capturedPhotoData: String? = null
+        val curPhotos = state?.todayPhotoCounts?.get(task.id) ?: 0
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(14), dp(20), dp(8))
+        }
+        val descTv = TextView(this).apply {
+            text = "已经打完卡啦！拍张照片分享你的成功、记录努力的汗水吧~（今日已上传 $curPhotos/${task.maxPhotos} 张）"
+            textSize = 13.5f
+            setTextColor(0xFF5C5347.toInt())
+        }
+        root.addView(descTv)
+
+        val previewIv = ImageView(this).apply {
+            visibility = View.GONE
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = true
+            maxHeight = dp(220)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xFFF7F3EB.toInt())
+                setStroke(dp(1), 0xFFE5DCCB.toInt())
+            }
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) }
+        }
+        root.addView(previewIv)
+
+        val btnCamera = Button(this).apply {
+            text = "📷 拍照记录这一刻"
+            textSize = 14f
+            setAllCaps(false)
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xFFE8913A.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46)
+            ).apply { topMargin = dp(14) }
+        }
+        root.addView(btnCamera)
+
+        val btnUpload = Button(this).apply {
+            text = "✨ 上传分享这张照片"
+            textSize = 14f
+            setAllCaps(false)
+            setTextColor(Color.WHITE)
+            isEnabled = false
+            alpha = 0.5f
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(0xFF2F6B4F.toInt())
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46)
+            ).apply { topMargin = dp(10) }
+        }
+        root.addView(btnUpload)
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("${task.emoji} ${task.label} · 分享成功瞬间")
+            .setView(root)
+            .setNegativeButton("先不传了") { _, _ ->
+                pendingPhotoCallback = null
+            }
+            .create()
+
+        btnCamera.setOnClickListener {
+            launchCameraForCheckin { bmp, dataUrl ->
+                capturedPhotoData = dataUrl
+                previewIv.setImageBitmap(bmp)
+                previewIv.visibility = View.VISIBLE
+                btnCamera.text = "🔄 重新拍一张"
+                btnUpload.isEnabled = true
+                btnUpload.alpha = 1f
+            }
+        }
+
+        btnUpload.setOnClickListener {
+            val data = capturedPhotoData ?: return@setOnClickListener
+            pendingPhotoCallback = null
+            dialog.dismiss()
+            submitSupplementalPhoto(task.id, data)
+        }
+
+        dialog.show()
+    }
+
+    private fun showCheckinPhotosDialog(task: TaskItem, photos: List<CheckinLog>) {
+        val curCnt = state?.todayTaskCounts?.get(task.id) ?: 0
+        val canShareMore = task.requirePhoto && curCnt > 0 && photos.size < task.maxPhotos
         if (photos.size <= 1) {
             val pUrl = photos.firstOrNull()?.photoUrl.orEmpty()
-            if (pUrl.isNotEmpty()) showCheckinPhotoViewDialog(taskLabel, pUrl)
+            if (pUrl.isNotEmpty()) {
+                showCheckinPhotoViewDialog(task, pUrl, canShareMore, photos.size)
+            } else if (canShareMore) {
+                showSharePhotoDialog(task)
+            }
             return
         }
         val wrap = LinearLayout(this).apply {
@@ -1530,14 +1648,24 @@ class MainActivity : AppCompatActivity() {
             wrap.addView(card)
         }
         val sv = ScrollView(this).apply { addView(wrap) }
-        AlertDialog.Builder(this)
-            .setTitle("📷 $taskLabel · 今日照片（${photos.size} 张）")
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("📷 ${task.label} · 今日瞬间（${photos.size} 张）")
             .setView(sv)
             .setPositiveButton("关闭", null)
-            .show()
+        if (canShareMore) {
+            dlg.setNeutralButton("📷 继续晒照 (${photos.size}/${task.maxPhotos})") { _, _ ->
+                showSharePhotoDialog(task)
+            }
+        }
+        dlg.show()
     }
 
-    private fun showCheckinPhotoViewDialog(taskLabel: String, photoUrl: String) {
+    private fun showCheckinPhotoViewDialog(
+        task: TaskItem,
+        photoUrl: String,
+        canShareMore: Boolean = false,
+        curPhotos: Int = 1
+    ) {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -1558,11 +1686,16 @@ class MainActivity : AppCompatActivity() {
         root.addView(statusTv)
         root.addView(iv)
 
-        AlertDialog.Builder(this)
-            .setTitle("📷 $taskLabel · 今日打卡照片")
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("📷 ${task.label} · 今日瞬间")
             .setView(root)
             .setPositiveButton("关闭", null)
-            .show()
+        if (canShareMore) {
+            dlg.setNeutralButton("📷 继续晒照 ($curPhotos/${task.maxPhotos})") { _, _ ->
+                showSharePhotoDialog(task)
+            }
+        }
+        dlg.show()
 
         api.fetchBitmap(photoUrl) { bmp ->
             if (bmp != null) {
@@ -1884,7 +2017,7 @@ class MainActivity : AppCompatActivity() {
                         binding.petStageView.triggerCelebration()
                         Toast.makeText(this, "🪢 跳绳 ${actualCount} 个达标！${petDisplay}元气满满！", Toast.LENGTH_LONG).show()
                     } else {
-                        val photoNote = if (!photoData.isNullOrEmpty()) "（📷 照片已传给爸妈与 AI 初审）" else ""
+                        val photoNote = if (!photoData.isNullOrEmpty()) "（📷 精彩瞬间已记录，小伙伴正在为你点赞）" else ""
                         val healUsed = res.json.optInt("healUsed", 0)
                         val grownXp = res.json.optInt("grownXp", res.json.optInt("pts", 0))
                         val tip = when {
@@ -1908,6 +2041,35 @@ class MainActivity : AppCompatActivity() {
             } else {
                 sound.playError()
                 Toast.makeText(this, res.error ?: "打卡失败", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun submitSupplementalPhoto(taskId: String, photoData: String) {
+        sound.playPat()
+        binding.petStageView.triggerCelebration()
+        val payload = JSONObject().apply {
+            put("taskId", taskId)
+            put("date", todayStr())
+            put("photoData", photoData)
+        }
+        api.request("POST", "/api/child/checkin-photo", payload) { res ->
+            if (res.ok && res.json != null) {
+                val stObj = res.json.optJSONObject("state")
+                if (stObj != null) {
+                    val newState = GrowthMeta.parseChildState(stObj)
+                    state = newState
+                    renderAll(newState)
+                } else {
+                    loadChildState()
+                }
+                sound.playWin()
+                Toast.makeText(this, "📷 晒照成功！每一次努力与汗水都值得记录~", Toast.LENGTH_SHORT).show()
+                uiHandler.postDelayed({ if (!isFinishing && !isDestroyed) loadChildState() }, 4500L)
+                uiHandler.postDelayed({ if (!isFinishing && !isDestroyed) loadChildState() }, 9500L)
+            } else {
+                sound.playError()
+                Toast.makeText(this, res.error ?: "上传照片失败", Toast.LENGTH_SHORT).show()
             }
         }
     }
