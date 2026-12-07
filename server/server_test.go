@@ -1212,11 +1212,11 @@ func TestMultiPhotoCheckinAndChildCheckinLogsFilter(t *testing.T) {
 	}
 
 	// 6. 单次打卡后连晒多张分享照（log_type="photo"），不计入打卡次数、不重复发放成长值
-	st, shareTask := doJSON(t, ts, "POST", "/api/parent/tasks", parentTok, map[string]any{
+	st, shareTask := doJSON(t, ts, "POST", "/api/parent/tasks", momTok, map[string]any{
 		"emoji": "🎹", "label": "练琴记录", "pts": 5, "scope": "all",
 		"require_photo": true, "max_photos": 3,
 	})
-	if st != 200 {
+	if st != 201 {
 		t.Fatalf("create shareTask failed: %d %+v", st, shareTask)
 	}
 	shareTaskID := shareTask["id"].(string)
