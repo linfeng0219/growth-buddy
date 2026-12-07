@@ -1338,8 +1338,9 @@ func (c *GeminiClient) SuggestChallengeBadges(
 		cfg,
 		"你是儿童成长激励游戏的徽章设计师，只输出严格 JSON 格式的 4 个创意徽章名字与 Emoji。",
 		prompt,
-		0.85,
+		"",
 		260,
+		0.85,
 	)
 	if err != nil {
 		return SuggestBadgesFallback(taskLabel, days, taskType), false
