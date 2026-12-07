@@ -47,6 +47,18 @@
     "speciesEgg": {
       "cx": 0.40, "cy": 0.28, "r": 0.82,
       "stops": [[0.0, "@bodyTint72", 1.0], [0.65, "@bodyTint35", 1.0], [1.0, "@bodyTint12", 1.0]]
+    },
+    "gold": {
+      "cx": 0.36, "cy": 0.24, "r": 0.88,
+      "stops": [[0.0, "#fff6bd", 1.0], [0.46, "#f7ca45", 1.0], [1.0, "#cf8614", 1.0]]
+    },
+    "roseGold": {
+      "cx": 0.36, "cy": 0.24, "r": 0.88,
+      "stops": [[0.0, "#ffedf3", 1.0], [0.48, "#f7b2ca", 1.0], [1.0, "#ce6a8d", 1.0]]
+    },
+    "frostCrown": {
+      "cx": 0.36, "cy": 0.24, "r": 0.88,
+      "stops": [[0.0, "#ffffff", 1.0], [0.45, "#bfe6ff", 1.0], [1.0, "#63aee0", 1.0]]
     }
   },
   "pedestals": {
@@ -173,7 +185,16 @@
         { "type": "path", "d": "M64 84 L66 40 L88 66 Z", "fill": "#ffcf8c", "opacity": 0.65 },
         { "type": "path", "d": "M164 96 L160 26 L124 68 Z", "fill": "#e8892e" },
         { "type": "path", "d": "M156 84 L154 40 L132 66 Z", "fill": "#ffcf8c", "opacity": 0.65 },
-        { "type": "path", "d": "M90 52 L100 28 L110 46 L120 28 L130 52 Z", "fill": "#f4c74e", "stroke": "#e2a929", "sw": 1.5 },
+        { "type": "path", "d": "M92 54 Q110 40 128 54 L125 60 Q110 63 95 60 Z", "fill": "#c94a58", "stroke": "#9e303e", "sw": 1.2 },
+        { "type": "path", "d": "M88 60 L85 40 L99 49 L110 33 L121 49 L135 40 L132 60 Q110 65 88 60 Z", "fill": "grad:gold", "stroke": "#b87614", "sw": 1.6 },
+        { "type": "path", "d": "M90 57 Q110 62 130 57", "stroke": "#fff4be", "sw": 1.8, "cap": "round" },
+        { "type": "circle", "cx": 85, "cy": 39, "r": 2.8, "fill": "#fffaf0", "stroke": "#d89b28", "sw": 1 },
+        { "type": "circle", "cx": 110, "cy": 32, "r": 3.3, "fill": "#fffaf0", "stroke": "#d89b28", "sw": 1 },
+        { "type": "circle", "cx": 135, "cy": 39, "r": 2.8, "fill": "#fffaf0", "stroke": "#d89b28", "sw": 1 },
+        { "type": "path", "d": "M110 43 L115 49 L110 55 L105 49 Z", "fill": "#e6485c", "stroke": "#9e2334", "sw": 1 },
+        { "type": "circle", "cx": 108.6, "cy": 47.4, "r": 1.3, "fill": "#ffffff" },
+        { "type": "circle", "cx": 97, "cy": 53, "r": 2.1, "fill": "#58a6ff" },
+        { "type": "circle", "cx": 123, "cy": 53, "r": 2.1, "fill": "#58a6ff" },
         { "type": "ellipse", "cx": 110, "cy": 114, "rx": 64, "ry": 52, "fill": "grad:ml" },
         { "type": "ellipse", "cx": 110, "cy": 90, "rx": 50, "ry": 26, "fill": "grad:mglow" },
         { "type": "ellipse", "cx": 74, "cy": 162, "rx": 15, "ry": 9.5, "fill": "#b85617" },
@@ -190,15 +211,111 @@
   },
   "speciesTemplate": {
     "haloByLv": {
-      "3": { "cx": 110, "cy": 110, "r": 72, "fill": "#f3c653", "opacity": 0.14 },
-      "4": { "cx": 110, "cy": 110, "r": 78, "fill": "#f3c653", "opacity": 0.18 },
-      "5": { "cx": 110, "cy": 108, "r": 82, "fill": "#f4c74e", "opacity": 0.24 }
+      "3": { "cx": 110, "cy": 112, "r": 70, "fill": "#f5cc5d", "opacity": 0.18 },
+      "4": { "cx": 110, "cy": 112, "r": 76, "fill": "#f5cc5d", "opacity": 0.24 },
+      "5": { "cx": 110, "cy": 110, "r": 82, "fill": "#f4c74e", "opacity": 0.30 }
     },
     "stageRules": {
-      "2": { "scale": 0.86, "anchorX": 110, "anchorY": 174, "overrideAcc": "none", "wingToTail": "puff" },
-      "3": { "scale": 0.95, "anchorX": 110, "anchorY": 174 },
-      "4": { "scale": 1.00, "anchorX": 110, "anchorY": 174 },
-      "5": { "scale": 1.05, "anchorX": 110, "anchorY": 174, "crownIfNoAcc": true }
+      "2": { "scale": 0.80, "anchorX": 110, "anchorY": 174, "overrideAcc": "none", "wingToTail": "puff" },
+      "3": { "scale": 0.90, "anchorX": 110, "anchorY": 174, "fallbackAcc": "badge", "overlay": "junior" },
+      "4": { "scale": 0.98, "anchorX": 110, "anchorY": 174, "fallbackAcc": "badge", "addFairyWings": true, "overlay": "adult" },
+      "5": { "scale": 1.04, "anchorX": 110, "anchorY": 174, "fallbackAcc": "badge", "addFairyWings": true, "addCrown": true, "crownIfNoAcc": true, "overlay": "guardian" }
+    },
+    "crownBySpecies": {
+      "b1": "classic",
+      "b2": "frost",
+      "b3": "flame",
+      "b4": "starlight",
+      "b5": "emerald",
+      "b6": "tiara",
+      "b7": "tiara",
+      "b8": "flame",
+      "b9": "classic"
+    },
+    "adultWings": [
+      { "type": "path", "d": "M58 118 q-28 -26 -14 -46 q20 4 24 28 q2 10 -4 18 z", "fill": "#fff8e6", "stroke": "#f0c76e", "sw": 1.5, "opacity": 0.88, "when": "normal" },
+      { "type": "path", "d": "M56 112 q-18 -16 -9 -31 q13 3 16 19 z", "fill": "#ffd97d", "opacity": 0.55, "when": "normal" },
+      { "type": "path", "d": "M162 118 q28 -26 14 -46 q-20 4 -24 28 q-2 10 4 18 z", "fill": "#fff8e6", "stroke": "#f0c76e", "sw": 1.5, "opacity": 0.88, "when": "normal" },
+      { "type": "path", "d": "M164 112 q18 -16 9 -31 q-13 3 -16 19 z", "fill": "#ffd97d", "opacity": 0.55, "when": "normal" }
+    ],
+    "stageOverlays": {
+      "junior": [
+        { "type": "path", "d": "M46 66 l2.5 5 5.4 .7 -3.9 3.6 .9 5.3 -4.9 -2.7 -4.9 2.7 .9 -5.3 -3.9 -3.6 5.4 -.7 z", "fill": "#ffd86b", "opacity": 0.90 }
+      ],
+      "adult": [
+        { "type": "circle", "cx": 110, "cy": 112, "r": 76, "stroke": "#f3c653", "sw": 1.8, "opacity": 0.42 },
+        { "type": "path", "d": "M43 64 l2.8 5.5 6 .8 -4.3 4 1 5.8 -5.5 -3 -5.5 3 1 -5.8 -4.3 -4 6 -.8 z", "fill": "#ffdf80", "opacity": 0.92 },
+        { "type": "path", "d": "M177 82 l2.5 5 5.4 .7 -3.9 3.6 .9 5.3 -4.9 -2.7 -4.9 2.7 .9 -5.3 -3.9 -3.6 5.4 -.7 z", "fill": "#ffdf80", "opacity": 0.90 }
+      ],
+      "guardian": [
+        { "type": "circle", "cx": 110, "cy": 110, "r": 82, "stroke": "#f4c74e", "sw": 2.0, "opacity": 0.52 },
+        { "type": "circle", "cx": 110, "cy": 110, "r": 72, "stroke": "#ffe9a3", "sw": 1.2, "opacity": 0.45 },
+        { "type": "path", "d": "M40 58 l3.2 6.2 6.8 .9 -4.9 4.5 1.1 6.5 -6.2 -3.3 -6.2 3.3 1.1 -6.5 -4.9 -4.5 6.8 -.9 z", "fill": "#ffdf78", "opacity": 0.95 },
+        { "type": "path", "d": "M178 78 l3 5.8 6.3 .9 -4.5 4.2 1 6 -5.8 -3.1 -5.8 3.1 1 -6 -4.5 -4.2 6.3 -.9 z", "fill": "#ffdf78", "opacity": 0.95 },
+        { "type": "circle", "cx": 56, "cy": 40, "r": 2.8, "fill": "#fff2ad", "opacity": 0.92 },
+        { "type": "circle", "cx": 170, "cy": 54, "r": 2.4, "fill": "#fff2ad", "opacity": 0.88 }
+      ]
+    },
+    "crowns": {
+      "classic": [
+        { "type": "path", "d": "M93 66 Q110 52 127 66 L124 72 Q110 75 96 72 Z", "fill": "#c94a58", "stroke": "#9e303e", "sw": 1.2, "when": "normal" },
+        { "type": "path", "d": "M89 72 L86 52 L100 61 L110 45 L120 61 L134 52 L131 72 Q110 77 89 72 Z", "fill": "grad:gold", "silFill": "#bfb8ac", "stroke": "#b87614", "sw": 1.6 },
+        { "type": "path", "d": "M90 69 Q110 74 130 69", "stroke": "#fff4be", "sw": 1.8, "cap": "round", "when": "normal" },
+        { "type": "circle", "cx": 86, "cy": 51, "r": 2.8, "fill": "#fffaf0", "stroke": "#d89b28", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 110, "cy": 44, "r": 3.3, "fill": "#fffaf0", "stroke": "#d89b28", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 134, "cy": 51, "r": 2.8, "fill": "#fffaf0", "stroke": "#d89b28", "sw": 1, "when": "normal" },
+        { "type": "path", "d": "M110 55 L115 61 L110 67 L105 61 Z", "fill": "#e6485c", "stroke": "#9e2334", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 108.6, "cy": 59.5, "r": 1.3, "fill": "#ffffff", "when": "normal" },
+        { "type": "circle", "cx": 97, "cy": 65, "r": 2.1, "fill": "#58a6ff", "when": "normal" },
+        { "type": "circle", "cx": 123, "cy": 65, "r": 2.1, "fill": "#58a6ff", "when": "normal" }
+      ],
+      "frost": [
+        { "type": "path", "d": "M91 72 L92 54 L101 62 L110 44 L119 62 L128 54 L129 72 Q110 76 91 72 Z", "fill": "grad:frostCrown", "silFill": "#bfb8ac", "stroke": "#5a98c4", "sw": 1.5 },
+        { "type": "path", "d": "M92 69 Q110 73 128 69", "stroke": "#ffffff", "sw": 1.6, "cap": "round", "when": "normal" },
+        { "type": "circle", "cx": 92, "cy": 53, "r": 2.4, "fill": "#ffffff", "stroke": "#7ab9e8", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 110, "cy": 43, "r": 3.2, "fill": "#ffffff", "stroke": "#7ab9e8", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 128, "cy": 53, "r": 2.4, "fill": "#ffffff", "stroke": "#7ab9e8", "sw": 1, "when": "normal" },
+        { "type": "path", "d": "M110 55 L114 61 L110 67 L106 61 Z", "fill": "#47b2ff", "stroke": "#2a7ab8", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 108.8, "cy": 59.5, "r": 1.2, "fill": "#ffffff", "when": "normal" }
+      ],
+      "flame": [
+        { "type": "path", "d": "M88 72 L83 52 L96 60 L103 47 L110 57 L117 47 L124 60 L137 52 L132 72 Q110 77 88 72 Z", "fill": "grad:gold", "silFill": "#bfb8ac", "stroke": "#bf6315", "sw": 1.6 },
+        { "type": "path", "d": "M90 69 Q110 74 130 69", "stroke": "#fff2b2", "sw": 1.6, "cap": "round", "when": "normal" },
+        { "type": "circle", "cx": 83, "cy": 51, "r": 2.5, "fill": "#ffe07d", "stroke": "#c96b18", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 103, "cy": 46, "r": 2.7, "fill": "#ffe07d", "stroke": "#c96b18", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 117, "cy": 46, "r": 2.7, "fill": "#ffe07d", "stroke": "#c96b18", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 137, "cy": 51, "r": 2.5, "fill": "#ffe07d", "stroke": "#c96b18", "sw": 1, "when": "normal" },
+        { "type": "path", "d": "M110 54 L114.5 60.5 L110 67 L105.5 60.5 Z", "fill": "#ff5b3b", "stroke": "#a82b16", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 108.8, "cy": 59.2, "r": 1.2, "fill": "#fff5cc", "when": "normal" }
+      ],
+      "starlight": [
+        { "type": "path", "d": "M89 72 L91 54 L101 63 L110 47 L119 63 L129 54 L131 72 Q110 76 89 72 Z", "fill": "grad:gold", "silFill": "#bfb8ac", "stroke": "#8a65a8", "sw": 1.5 },
+        { "type": "path", "d": "M91 69 Q110 73 129 69", "stroke": "#efe2ff", "sw": 1.5, "cap": "round", "when": "normal" },
+        { "type": "path", "d": "M110 38 L112 42.5 L116.5 44.5 L112 46.5 L110 51 L108 46.5 L103.5 44.5 L108 42.5 Z", "fill": "#fff2a6", "stroke": "#c98d20", "sw": 0.9, "when": "normal" },
+        { "type": "circle", "cx": 91, "cy": 53, "r": 2.4, "fill": "#fff3b8", "stroke": "#9c72bd", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 129, "cy": 53, "r": 2.4, "fill": "#fff3b8", "stroke": "#9c72bd", "sw": 1, "when": "normal" },
+        { "type": "path", "d": "M110 57 L114.5 62 L110 67 L105.5 62 Z", "fill": "#9e72f0", "stroke": "#5f3ba3", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 108.8, "cy": 60.8, "r": 1.2, "fill": "#ffffff", "when": "normal" }
+      ],
+      "emerald": [
+        { "type": "path", "d": "M89 72 L90 55 L101 62 L110 46 L119 62 L130 55 L131 72 Q110 76 89 72 Z", "fill": "grad:gold", "silFill": "#bfb8ac", "stroke": "#8b6b1c", "sw": 1.5 },
+        { "type": "path", "d": "M91 69 Q110 73 129 69", "stroke": "#e8ffe8", "sw": 1.5, "cap": "round", "when": "normal" },
+        { "type": "circle", "cx": 90, "cy": 54, "r": 2.5, "fill": "#fff8d6", "stroke": "#b8871c", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 110, "cy": 45, "r": 3.1, "fill": "#fff8d6", "stroke": "#b8871c", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 130, "cy": 54, "r": 2.5, "fill": "#fff8d6", "stroke": "#b8871c", "sw": 1, "when": "normal" },
+        { "type": "path", "d": "M110 55 L115 61 L110 67 L105 61 Z", "fill": "#47b875", "stroke": "#1e7542", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 108.8, "cy": 59.5, "r": 1.2, "fill": "#e8fff0", "when": "normal" },
+        { "type": "circle", "cx": 98, "cy": 65, "r": 2.0, "fill": "#6fd492", "when": "normal" },
+        { "type": "circle", "cx": 122, "cy": 65, "r": 2.0, "fill": "#6fd492", "when": "normal" }
+      ],
+      "tiara": [
+        { "type": "path", "d": "M87 74 Q88 57 98 62 Q104 65 110 67 Q116 65 122 62 Q132 57 133 74 Q110 78 87 74 Z", "fill": "grad:roseGold", "silFill": "#bfb8ac", "stroke": "#b8597a", "sw": 1.4 },
+        { "type": "path", "d": "M91 71 Q110 75 129 71", "stroke": "#fff0f5", "sw": 1.5, "cap": "round", "when": "normal" },
+        { "type": "circle", "cx": 97, "cy": 60, "r": 2.6, "fill": "#ffffff", "stroke": "#d17596", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 123, "cy": 60, "r": 2.6, "fill": "#ffffff", "stroke": "#d17596", "sw": 1, "when": "normal" },
+        { "type": "path", "d": "M110 65 L114.5 70 L110 75 L105.5 70 Z", "fill": "#ff6b9e", "stroke": "#b53363", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 108.8, "cy": 68.8, "r": 1.2, "fill": "#ffffff", "when": "normal" }
+      ]
     },
     "stage0Shapes": [
       { "type": "ellipse", "cx": 110, "cy": 120, "rx": 44, "ry": 54, "fill": "grad:speciesEgg", "stroke": "@bodyTint12", "sw": 2 },
@@ -375,7 +492,16 @@
         { "type": "rect", "x": 122, "y": 156, "w": 14, "h": 18, "rx": 6, "fill": "@acc" }
       ],
       "crown": [
-        { "type": "path", "d": "M88 54 L98 34 L110 49 L122 34 L132 54 Z", "fill": "@acc" }
+        { "type": "path", "d": "M89 72 L86 52 L100 61 L110 45 L120 61 L134 52 L131 72 Q110 77 89 72 Z", "fill": "grad:gold", "silFill": "@acc", "stroke": "#b87614", "sw": 1.5 },
+        { "type": "circle", "cx": 86, "cy": 51, "r": 2.6, "fill": "#fffaf0", "stroke": "#d89b28", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 110, "cy": 44, "r": 3.0, "fill": "#fffaf0", "stroke": "#d89b28", "sw": 1, "when": "normal" },
+        { "type": "circle", "cx": 134, "cy": 51, "r": 2.6, "fill": "#fffaf0", "stroke": "#d89b28", "sw": 1, "when": "normal" },
+        { "type": "path", "d": "M110 55 L114.5 61 L110 67 L105.5 61 Z", "fill": "#e6485c", "stroke": "#9e2334", "sw": 1, "when": "normal" }
+      ],
+      "badge": [
+        { "type": "path", "d": "M96 154 l14 -4 v10 l-14 -2 z M124 154 l-14 -4 v10 l14 -2 z", "fill": "#5eb68c", "stroke": "#3b8a64", "sw": 1.1 },
+        { "type": "circle", "cx": 110, "cy": 154, "r": 5.8, "fill": "grad:gold", "stroke": "#c48418", "sw": 1.1 },
+        { "type": "path", "d": "M110 150 l1.1 2.4 2.6 .4 -1.9 1.7 .5 2.5 -2.3 -1.2 -2.3 1.2 .5 -2.5 -1.9 -1.7 2.6 -.4 z", "fill": "#fff8d6", "when": "normal" }
       ],
       "star": [
         { "type": "path", "d": "M156 42 l4.5 9 10 1.4 -7.2 6.5 1.8 10 -9.1 -4.7 -9.1 4.7 1.8 -10 -7.2 -6.5 10 -1.4 z", "fill": "@acc", "when": "normal" }

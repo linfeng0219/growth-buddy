@@ -109,7 +109,9 @@ object PetSpecStore {
     data class HaloSpec(val cx: Float, val cy: Float, val r: Float, val fill: String, val opacity: Float)
     data class StageRule(
         val scale: Float, val anchorX: Float, val anchorY: Float,
-        val overrideAcc: String?, val wingToTail: String?, val crownIfNoAcc: Boolean
+        val overrideAcc: String?, val wingToTail: String?, val crownIfNoAcc: Boolean,
+        val fallbackAcc: String? = null, val addFairyWings: Boolean = false,
+        val addCrown: Boolean = false, val overlay: String? = null
     )
 
     data class MainStageSpec(
@@ -137,7 +139,11 @@ object PetSpecStore {
         val face: List<ShapeSpec>,
         val mouths: Map<String, List<ShapeSpec>>,
         val silhouetteMark: List<ShapeSpec>,
-        val accessories: Map<String, List<ShapeSpec>>
+        val accessories: Map<String, List<ShapeSpec>>,
+        val crowns: Map<String, List<ShapeSpec>> = emptyMap(),
+        val crownBySpecies: Map<String, String> = emptyMap(),
+        val adultWings: List<ShapeSpec> = emptyList(),
+        val stageOverlays: Map<String, List<ShapeSpec>> = emptyMap()
     )
 
     data class PetSpecDoc(
@@ -303,7 +309,11 @@ object PetSpecStore {
                 anchorY = r.getDouble("anchorY").toFloat(),
                 overrideAcc = r.optString("overrideAcc", "").ifEmpty { null },
                 wingToTail = r.optString("wingToTail", "").ifEmpty { null },
-                crownIfNoAcc = r.optBoolean("crownIfNoAcc", false)
+                crownIfNoAcc = r.optBoolean("crownIfNoAcc", false),
+                fallbackAcc = r.optString("fallbackAcc", "").ifEmpty { null },
+                addFairyWings = r.optBoolean("addFairyWings", false),
+                addCrown = r.optBoolean("addCrown", false),
+                overlay = r.optString("overlay", "").ifEmpty { null }
             )
         }
         val st1Obj = tplObj.getJSONObject("stage1")
@@ -323,6 +333,13 @@ object PetSpecStore {
             shell = parseShapes(st1Obj.getJSONArray("shell"))
         )
 
+        val crownMapObj = tplObj.optJSONObject("crownBySpecies")
+        val crownBySpecies = mutableMapOf<String, String>()
+        if (crownMapObj != null) {
+            for (k in crownMapObj.keys()) {
+                crownBySpecies[k] = crownMapObj.getString(k)
+            }
+        }
         val speciesTemplate = SpeciesTemplateSpec(
             haloByLv = haloMap,
             stageRules = rulesMap,
@@ -335,7 +352,11 @@ object PetSpecStore {
             face = parseShapes(tplObj.getJSONArray("face")),
             mouths = parseShapeMap(tplObj.getJSONObject("mouths")),
             silhouetteMark = parseShapes(tplObj.getJSONArray("silhouetteMark")),
-            accessories = parseShapeMap(tplObj.getJSONObject("accessories"))
+            accessories = parseShapeMap(tplObj.getJSONObject("accessories")),
+            crowns = tplObj.optJSONObject("crowns")?.let { parseShapeMap(it) } ?: emptyMap(),
+            crownBySpecies = crownBySpecies,
+            adultWings = tplObj.optJSONArray("adultWings")?.let { parseShapes(it) } ?: emptyList(),
+            stageOverlays = tplObj.optJSONObject("stageOverlays")?.let { parseShapeMap(it) } ?: emptyMap()
         )
 
         return PetSpecDoc(
@@ -793,6 +814,19 @@ internal object PetSpecRenderer {
         drawShape(canvas, PetSpecStore.ShapeSpec.Group(st.groupAnim, st.shapes), ctx)
     }
 
+    fun resolveCrownStyle(sp: SpeciesItem, doc: PetSpecStore.PetSpecDoc = PetSpecStore.get()): String {
+        val mapped = doc.speciesTemplate.crownBySpecies[sp.id]
+        if (!mapped.isNullOrBlank()) return mapped
+        return when {
+            sp.ear == "unicorn" || sp.acc == "bow" -> "tiara"
+            sp.base == "snow" || sp.ear == "tall" -> "frost"
+            sp.acc == "crown" -> "flame"
+            sp.tail == "dragon" || sp.base == "sand" -> "emerald"
+            sp.base == "cloud" || sp.acc == "star" -> "starlight"
+            else -> "classic"
+        }
+    }
+
     fun drawSpecies(
         canvas: Canvas,
         sp: SpeciesItem,
@@ -808,7 +842,10 @@ internal object PetSpecRenderer {
         stageScale: Float?,
         stageAnchorX: Float,
         stageAnchorY: Float,
-        paint: Paint
+        paint: Paint,
+        extraWings: Boolean = false,
+        crownStyle: String? = null,
+        stageOverlay: String? = null
     ) {
         val doc = PetSpecStore.get()
         val tpl = doc.speciesTemplate
@@ -832,10 +869,16 @@ internal object PetSpecRenderer {
         if (halo != null && !silhouette) {
             drawHalo(canvas, halo, ctx)
         }
+        if (!stageOverlay.isNullOrBlank() && !silhouette) {
+            tpl.stageOverlays[stageOverlay]?.let { drawShapes(canvas, it, ctx) }
+        }
 
         val tailList = tpl.tails[sp.tail] ?: emptyList()
         val earList = tpl.ears[sp.ear] ?: tpl.ears["round"] ?: emptyList()
         val inner = ArrayList<PetSpecStore.ShapeSpec>()
+        if (extraWings && !silhouette && sp.tail != "wing") {
+            inner.addAll(tpl.adultWings)
+        }
         inner.addAll(earList)
         if (sp.ahoge > 0) inner.addAll(tpl.ahoge)
         inner.addAll(tpl.body)
@@ -845,7 +888,13 @@ internal object PetSpecRenderer {
         } else {
             inner.addAll(tpl.silhouetteMark)
         }
-        inner.addAll(tpl.accessories[sp.acc] ?: emptyList())
+        val crownShapes = if (!crownStyle.isNullOrBlank() && !silhouette) {
+            tpl.crowns[crownStyle] ?: tpl.crowns["classic"].orEmpty()
+        } else emptyList()
+        if (!(crownShapes.isNotEmpty() && sp.acc == "crown")) {
+            inner.addAll(tpl.accessories[sp.acc] ?: emptyList())
+        }
+        inner.addAll(crownShapes)
 
         canvas.save()
         if (stageScale != null && stageScale != 1f) {
@@ -932,14 +981,19 @@ internal object PetSpecRenderer {
 
         val clampedLv = lv.coerceAtMost(5)
         val rule = tpl.stageRules[clampedLv]
-        val evolvedSp = when {
-            rule?.overrideAcc != null || rule?.wingToTail != null -> species.copy(
-                acc = rule.overrideAcc ?: species.acc,
-                tail = if (rule.wingToTail != null && species.tail == "wing") rule.wingToTail else species.tail
-            )
-            rule?.crownIfNoAcc == true && (species.acc.isBlank() || species.acc == "none") -> species.copy(acc = "crown")
-            else -> species
-        }.copy(base = baseType)
+        var evolvedAcc = species.acc
+        var evolvedTail = species.tail
+        if (rule?.overrideAcc != null) {
+            evolvedAcc = rule.overrideAcc
+        } else if (!rule?.fallbackAcc.isNullOrBlank() && (species.acc.isBlank() || species.acc == "none")) {
+            evolvedAcc = rule!!.fallbackAcc!!
+        }
+        if (rule?.wingToTail != null && species.tail == "wing") {
+            evolvedTail = rule.wingToTail
+        }
+        val evolvedSp = species.copy(acc = evolvedAcc, tail = evolvedTail, base = baseType)
+        val showCrown = rule?.addCrown == true || (rule?.crownIfNoAcc == true && (species.acc.isBlank() || species.acc == "none"))
+        val crownStyle = if (showCrown && tpl.crowns.isNotEmpty()) resolveCrownStyle(species, doc) else null
         val halo = tpl.haloByLv[clampedLv]
         drawSpecies(
             canvas = canvas,
@@ -956,7 +1010,10 @@ internal object PetSpecRenderer {
             stageScale = rule?.scale,
             stageAnchorX = rule?.anchorX ?: 110f,
             stageAnchorY = rule?.anchorY ?: 174f,
-            paint = paint
+            paint = paint,
+            extraWings = rule?.addFairyWings == true,
+            crownStyle = crownStyle,
+            stageOverlay = rule?.overlay
         )
     }
 

@@ -206,11 +206,27 @@
     return s + "</svg>";
   }
 
-  function composeSpeciesShapes(sp, tpl, sil) {
+  function resolveCrownStyle(sp, tpl) {
+    var byId = tpl && tpl.crownBySpecies;
+    if (byId && sp && sp.id && byId[sp.id]) return byId[sp.id];
+    if (!sp) return "classic";
+    if (sp.ear === "unicorn" || sp.acc === "bow") return "tiara";
+    if (sp.base === "snow" || sp.ear === "tall") return "frost";
+    if (sp.acc === "crown") return "flame";
+    if (sp.tail === "dragon" || sp.base === "sand") return "emerald";
+    if (sp.base === "cloud" || sp.acc === "star") return "starlight";
+    return "classic";
+  }
+
+  function composeSpeciesShapes(sp, tpl, sil, opts) {
+    opts = opts || {};
     var ear = sp.ear || "round", acc = sp.acc || "none", tail = sp.tail || "none", mouth = sp.mouth || "smile";
     var list = [];
     Array.prototype.push.apply(list, (tpl.tails && tpl.tails[tail]) || []);
     var inner = [];
+    if (opts.extraWings && !sil && tail !== "wing" && tpl.adultWings) {
+      Array.prototype.push.apply(inner, tpl.adultWings);
+    }
     Array.prototype.push.apply(inner, (tpl.ears && tpl.ears[ear]) || (tpl.ears && tpl.ears.round) || []);
     if (sp.ahoge) Array.prototype.push.apply(inner, tpl.ahoge || []);
     Array.prototype.push.apply(inner, tpl.body || []);
@@ -220,7 +236,11 @@
     } else {
       Array.prototype.push.apply(inner, tpl.silhouetteMark || []);
     }
-    Array.prototype.push.apply(inner, (tpl.accessories && tpl.accessories[acc]) || []);
+    var crownShapes = (opts.crownStyle && !sil && tpl.crowns) ? (tpl.crowns[opts.crownStyle] || tpl.crowns.classic || []) : [];
+    if (!(crownShapes.length && acc === "crown")) {
+      Array.prototype.push.apply(inner, (tpl.accessories && tpl.accessories[acc]) || []);
+    }
+    Array.prototype.push.apply(inner, crownShapes);
     list.push({ type: "group", anim: sil ? "" : "breathe", children: inner });
     if (sp._stageTransform) {
       return [{ type: "group", transform: sp._stageTransform, children: list }];
@@ -243,12 +263,15 @@
       uid: uid, sleep: !!o.sleep, sil: sil, usedGrads: {},
       tokens: { "@body": bodyC, "@acc": accC }
     };
-    var shapes = composeSpeciesShapes(sp, tpl, sil);
+    var shapes = composeSpeciesShapes(sp, tpl, sil, { extraWings: !!o._extraWings, crownStyle: o._crownStyle || "" });
+    var overlayShapes = (!sil && o._stageOverlay && tpl.stageOverlays && tpl.stageOverlays[o._stageOverlay]) ? tpl.stageOverlays[o._stageOverlay] : [];
+    collectGradsInShapes(overlayShapes, ctx.usedGrads);
     collectGradsInShapes(shapes, ctx.usedGrads);
     var defs = sil ? "" : buildDefs(ctx, "");
     var s = '<svg viewBox="0 0 ' + vb.w + " " + vb.h + '"' + wAttr + ' role="img" aria-label="' + esc(sp.name || "伙伴") + '">' + defs;
     if (!o.noBase && !sil) s += pedestalSVG(base);
     if (o._halo) s += renderShape({ type: "circle", cx: o._halo.cx, cy: o._halo.cy, r: o._halo.r, fill: o._halo.fill, opacity: o._halo.opacity }, ctx);
+    if (overlayShapes.length) s += renderShapes(overlayShapes, ctx);
     s += renderShapes(shapes, ctx);
     return s + "</svg>";
   }
@@ -388,15 +411,19 @@
     }
 
     var rule = (tpl.stageRules && tpl.stageRules[String(lv >= 5 ? 5 : lv)]) || { scale: 1.0, anchorX: 110, anchorY: 174 };
-    var spDraw = sp;
-    if (rule.overrideAcc || rule.wingToTail) {
-      spDraw = Object.assign({}, sp, {
-        acc: rule.overrideAcc || sp.acc,
-        tail: (rule.wingToTail && sp.tail === "wing") ? rule.wingToTail : sp.tail
-      });
-    } else if (rule.crownIfNoAcc && (!sp.acc || sp.acc === "none")) {
-      spDraw = Object.assign({}, sp, { acc: "crown" });
+    var nextAcc = sp.acc || "none";
+    var nextTail = sp.tail || "none";
+    if (rule.overrideAcc) {
+      nextAcc = rule.overrideAcc;
+    } else if (rule.fallbackAcc && (!sp.acc || sp.acc === "none")) {
+      nextAcc = rule.fallbackAcc;
     }
+    if (rule.wingToTail && sp.tail === "wing") {
+      nextTail = rule.wingToTail;
+    }
+    var spDraw = Object.assign({}, sp, { acc: nextAcc, tail: nextTail });
+    var showCrown = !!rule.addCrown || (!!rule.crownIfNoAcc && (!sp.acc || sp.acc === "none"));
+    var crownStyle = (showCrown && tpl.crowns) ? resolveCrownStyle(sp, tpl) : "";
     if (lv >= 4 && base === "grass") base = "sand";
     var halo = tpl.haloByLv && tpl.haloByLv[String(lv >= 5 ? 5 : lv)];
     var sc = rule.scale != null ? rule.scale : 1;
@@ -406,7 +433,12 @@
       base: base,
       _stageTransform: "translate(" + ax + " " + ay + ") scale(" + sc + ") translate(" + (-ax) + " " + (-ay) + ")"
     });
-    return speciesSVG(spDraw, Object.assign({}, o, { _halo: halo || null }));
+    return speciesSVG(spDraw, Object.assign({}, o, {
+      _halo: halo || null,
+      _extraWings: !!rule.addFairyWings,
+      _crownStyle: crownStyle,
+      _stageOverlay: rule.overlay || ""
+    }));
   }
 
   global.GBArt = {

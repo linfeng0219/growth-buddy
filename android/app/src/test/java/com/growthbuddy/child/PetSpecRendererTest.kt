@@ -52,6 +52,43 @@ class PetSpecRendererTest {
         for ((k, v) in tpl.stage1.mouths) assertAllPathsValid(v, "stage1.mouth.$k")
         assertTrue("floppy ear spec missing", tpl.ears.containsKey("floppy"))
         assertTrue("stage1 floppy ear missing", tpl.stage1.ears.containsKey("floppy"))
+        assertAllPathsValid(tpl.adultWings, "species.adultWings")
+        for (style in listOf("classic", "frost", "flame", "starlight", "emerald", "tiara")) {
+            val crownShapes = tpl.crowns[style]
+            assertNotNull("crown style '$style' missing", crownShapes)
+            assertTrue("crown style '$style' empty", countShapes(crownShapes!!) > 0)
+            assertAllPathsValid(crownShapes, "crowns.$style")
+        }
+        for (ovKey in listOf("junior", "adult", "guardian")) {
+            val ovShapes = tpl.stageOverlays[ovKey]
+            assertNotNull("stageOverlay '$ovKey' missing", ovShapes)
+            assertAllPathsValid(ovShapes!!, "stageOverlays.$ovKey")
+        }
+        assertTrue("badge accessory missing", tpl.accessories.containsKey("badge"))
+        for (lv in 2..5) {
+            assertNotNull("stageRules[$lv] missing", tpl.stageRules[lv])
+        }
+        assertEquals("badge", tpl.stageRules[3]?.fallbackAcc)
+        assertTrue(tpl.stageRules[4]?.addFairyWings == true)
+        assertTrue(tpl.stageRules[5]?.addCrown == true)
+    }
+
+    @Test
+    fun crownStylesDifferBySpeciesAndCustomTraits() {
+        val doc = PetSpecStore.get()
+        val makeSpecies = { id: String, ear: String, acc: String, tail: String, base: String ->
+            SpeciesItem(id = id, name = id, color = "#ec9844", ear = ear, acc = acc, tail = tail, mouth = "smile", base = base, hint = "")
+        }
+        assertEquals("classic", PetSpecRenderer.resolveCrownStyle(makeSpecies("b1", "round", "none", "puff", "grass"), doc))
+        assertEquals("frost", PetSpecRenderer.resolveCrownStyle(makeSpecies("b2", "tall", "scarf", "puff", "snow"), doc))
+        assertEquals("flame", PetSpecRenderer.resolveCrownStyle(makeSpecies("b3", "pointy", "none", "fox", "grass"), doc))
+        assertEquals("starlight", PetSpecRenderer.resolveCrownStyle(makeSpecies("b4", "pointy", "star", "fox", "cloud"), doc))
+        assertEquals("emerald", PetSpecRenderer.resolveCrownStyle(makeSpecies("b5", "horn", "none", "dragon", "grass"), doc))
+        assertEquals("tiara", PetSpecRenderer.resolveCrownStyle(makeSpecies("b6", "none", "bow", "puff", "snow"), doc))
+        assertEquals("tiara", PetSpecRenderer.resolveCrownStyle(makeSpecies("b7", "unicorn", "star", "wing", "cloud"), doc))
+        assertEquals("flame", PetSpecRenderer.resolveCrownStyle(makeSpecies("b8", "horn", "crown", "wing", "sand"), doc))
+        assertEquals("tiara", PetSpecRenderer.resolveCrownStyle(makeSpecies("custom1", "unicorn", "none", "puff", "grass"), doc))
+        assertEquals("frost", PetSpecRenderer.resolveCrownStyle(makeSpecies("custom2", "round", "none", "puff", "snow"), doc))
     }
 
     @Test
