@@ -1091,3 +1091,101 @@ func TestPetHealthRecoveryBeforeGrowth(t *testing.T) {
 		t.Fatalf("expected adventure 1pt to finish healing sick pet with xp=9, got %+v", adv)
 	}
 }
+
+func TestMultiPhotoCheckinAndChildCheckinLogsFilter(t *testing.T) {
+	ts, _, _ := newTestServer(t)
+
+	st, reg := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName": "三餐拍照家", "displayName": "妈妈", "username": "meal_mom", "password": "pass1234",
+		"childName": "糯米", "childUsername": "meal_kid", "childPassword": "pass1234",
+	})
+	if st != 201 {
+		t.Fatalf("register failed: %d %+v", st, reg)
+	}
+	momTok := reg["token"].(string)
+
+	st, kLogin := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{"username": "meal_kid", "password": "pass1234"})
+	if st != 200 {
+		t.Fatalf("kid login failed: %d", st)
+	}
+	kidTok := kLogin["token"].(string)
+
+	// 1. 家长创建支持拍照且每天最多 3 次的任务「好好吃饭」（如早/中/晚三顿）
+	st, tRes := doJSON(t, ts, "POST", "/api/parent/tasks", momTok, map[string]any{
+		"label": "好好吃饭", "pts": 2, "scope": "all", "require_photo": true, "max_photos": 3,
+	})
+	if st != 201 {
+		t.Fatalf("create meal task failed: %d %+v", st, tRes)
+	}
+	mealTaskID := tRes["id"].(string)
+
+	today := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
+	yesterday := time.Now().In(time.FixedZone("CST", 8*3600)).AddDate(0, 0, -1).Format("2006-01-02")
+	tinyPNG := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+	// 2. 早饭直接打卡不拍照（允许不强制拍照），此时今日计数=1，未入 today_done_ids
+	st, ck1 := doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{
+		"taskId": mealTaskID, "date": today,
+	})
+	if st != 200 {
+		t.Fatalf("meal checkin 1 (without photo) failed: %d %+v", st, ck1)
+	}
+	st1 := ck1["state"].(map[string]any)
+	cnt1 := int(st1["today_task_counts"].(map[string]any)[mealTaskID].(float64))
+	if cnt1 != 1 {
+		t.Fatalf("expected today_task_counts=1 after first meal, got %d", cnt1)
+	}
+	if len(st1["today_done_ids"].([]any)) != 0 {
+		t.Fatalf("expected today_done_ids empty before reaching max_photos=3, got %+v", st1["today_done_ids"])
+	}
+
+	// 3. 午饭拍照打卡第 2 次 + 晚饭拍照打卡第 3 次（达到上限）
+	st, ck2 := doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{
+		"taskId": mealTaskID, "date": today, "photoData": tinyPNG,
+	})
+	if st != 200 || ck2["has_photo"] != true {
+		t.Fatalf("meal checkin 2 failed: %d %+v", st, ck2)
+	}
+	st, ck3 := doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{
+		"taskId": mealTaskID, "date": today, "photoData": tinyPNG,
+	})
+	if st != 200 {
+		t.Fatalf("meal checkin 3 failed: %d %+v", st, ck3)
+	}
+	st3 := ck3["state"].(map[string]any)
+	cnt3 := int(st3["today_task_counts"].(map[string]any)[mealTaskID].(float64))
+	if cnt3 != 3 || len(st3["today_done_ids"].([]any)) != 1 {
+		t.Fatalf("expected count=3 and done=1 after 3rd meal, got count=%d done=%+v", cnt3, st3["today_done_ids"])
+	}
+
+	// 第 4 次应被上限拦截
+	st, _ = doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{
+		"taskId": mealTaskID, "date": today, "photoData": tinyPNG,
+	})
+	if st != 400 {
+		t.Fatalf("expected 400 exceeding max_photos=3, got %d", st)
+	}
+
+	// 昨天补一条打卡验证按天/周筛选
+	st, _ = doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{
+		"taskId": mealTaskID, "date": yesterday, "photoData": tinyPNG,
+	})
+	if st != 200 {
+		t.Fatalf("yesterday checkin failed: %d", st)
+	}
+
+	// 4. 儿童端 /api/child/checkin-logs 默认/按天仅返回今天 3 条；按月汇总包含昨天共 4 条
+	st, dayLogs := doJSON(t, ts, "GET", "/api/child/checkin-logs?period=day&date="+today, kidTok, nil)
+	if st != 200 || len(dayLogs["logs"].([]any)) != 3 {
+		t.Fatalf("expected 3 logs for today, got %d %+v", st, dayLogs)
+	}
+	sumDay := dayLogs["summary"].([]any)[0].(map[string]any)
+	if int(sumDay["count"].(float64)) != 3 || int(sumDay["total_pts"].(float64)) != 6 {
+		t.Fatalf("unexpected day summary: %+v", sumDay)
+	}
+
+	st, monthLogs := doJSON(t, ts, "GET", "/api/child/checkin-logs?period=month&date="+today, kidTok, nil)
+	if st != 200 || len(monthLogs["logs"].([]any)) < 3 {
+		t.Fatalf("expected month logs, got %d %+v", st, monthLogs)
+	}
+}

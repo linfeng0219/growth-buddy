@@ -1060,6 +1060,26 @@ func (a *AppServer) handleChildAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if m == http.MethodGet && p == "/api/child/checkin-logs" {
+		q := r.URL.Query()
+		period := strings.TrimSpace(q.Get("period"))
+		if period == "" {
+			period = "day"
+		}
+		res, err := a.store.GetParentCheckinLogs(
+			auth.FamilyID,
+			targetChildID,
+			period,
+			sanitizeDate(q.Get("date")),
+		)
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, res)
+		return
+	}
+
 	if m == http.MethodPost && p == "/api/child/checkin" {
 		body, err := readJSONMap(r, 4*1024*1024)
 		if err != nil {
@@ -2291,6 +2311,7 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 				TargetCount:  mapOptInt(tm, "target_count"),
 				TimerMode:    mapOptStr(tm, "timer_mode"),
 				RequirePhoto: mapOptBool(tm, "require_photo"),
+				MaxPhotos:    mapOptInt(tm, "max_photos"),
 				RepeatMode:   mapOptStr(tm, "repeat_mode"),
 				RepeatDays:   mapOptStr(tm, "repeat_days"),
 				DueDate:      mapOptStr(tm, "due_date"),
@@ -2325,6 +2346,7 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 			TargetCount:  mapOptInt(body, "target_count"),
 			TimerMode:    mapOptStr(body, "timer_mode"),
 			RequirePhoto: mapOptBool(body, "require_photo"),
+			MaxPhotos:    mapOptInt(body, "max_photos"),
 			RepeatMode:   mapOptStr(body, "repeat_mode"),
 			RepeatDays:   mapOptStr(body, "repeat_days"),
 			DueDate:      mapOptStr(body, "due_date"),
@@ -2360,6 +2382,7 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 					TargetCount:  mapOptInt(body, "target_count"),
 					TimerMode:    mapOptStr(body, "timer_mode"),
 					RequirePhoto: mapOptBool(body, "require_photo"),
+					MaxPhotos:    mapOptInt(body, "max_photos"),
 					RepeatMode:   mapOptStr(body, "repeat_mode"),
 					RepeatDays:   mapOptStr(body, "repeat_days"),
 					DueDate:      mapOptStr(body, "due_date"),

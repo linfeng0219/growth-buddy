@@ -1,5 +1,6 @@
 package com.growthbuddy.child
 
+import android.Manifest
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -64,6 +65,9 @@ class MainActivity : AppCompatActivity() {
     private var lastAiBubbleAtMs: Long = 0L
     private var lastBubbleIsDynamic: Boolean = false
     private var activeNavTab: String = "home"
+    private var msgUnreadBadgeCount: Int = 0
+    private var messagesDirty: Boolean = false
+    private lateinit var messagesController: ChildMessagesTabController
     private val petChatHistory = mutableListOf<Pair<String, String>>()
 
     // 打卡拍照与头像选取状态
@@ -115,6 +119,45 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { _ ->
         loadChildState()
+    }
+
+    private val historyLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { _ ->
+        loadChildState()
+    }
+
+    private val msgAudioPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (::messagesController.isInitialized) messagesController.onAudioPermissionResult(granted)
+    }
+
+    private val msgCameraPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (::messagesController.isInitialized) messagesController.onCameraPermissionResult(granted)
+    }
+
+    private val msgGalleryLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (::messagesController.isInitialized) messagesController.onImagePicked(uri)
+    }
+
+    private val msgCameraPhotoLauncher = registerForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { ok ->
+        if (::messagesController.isInitialized) messagesController.onCameraCaptured(ok)
+    }
+
+    private val msgQrScanLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode == RESULT_OK && ::messagesController.isInitialized) {
+            val raw = res.data?.getStringExtra(QrScanActivity.EXTRA_QR_RESULT).orEmpty()
+            messagesController.onQrScanResult(raw)
+        }
     }
 
     private val dexLauncher = registerForActivityResult(
@@ -230,6 +273,39 @@ class MainActivity : AppCompatActivity() {
         sound = NativeSoundEngine(this)
         updater = AppUpdater(this)
 
+        messagesController = ChildMessagesTabController(
+            activity = this,
+            binding = binding.messagesPane,
+            api = api,
+            sound = sound,
+            onRequestAudioPermission = { msgAudioPermLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+            onRequestCameraPermission = { msgCameraPermLauncher.launch(Manifest.permission.CAMERA) },
+            onLaunchGallery = { msgGalleryLauncher.launch("image/*") },
+            onLaunchCamera = { uri -> msgCameraPhotoLauncher.launch(uri) },
+            onLaunchQrScan = { msgQrScanLauncher.launch(Intent(this, QrScanActivity::class.java)) },
+            onUnreadSummaryChanged = { chatAndReq, mailUnread ->
+                updateMessagesTabBadge(chatAndReq + mailUnread)
+            },
+            onStateDirty = { messagesDirty = true }
+        )
+
+        val backCallback = object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (activeNavTab == "messages" && messagesController.handleBackPressed()) {
+                    return
+                }
+                if (activeNavTab != "home") {
+                    sound.playPat()
+                    switchMainNav("home")
+                    return
+                }
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+                isEnabled = true
+            }
+        }
+        onBackPressedDispatcher.addCallback(this, backCallback)
+
         setupLoginUi()
         setupAppUi()
         applyResponsiveLayout()
@@ -251,11 +327,24 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updater.resumePendingInstallIfAllowed()
+        if (activeNavTab == "messages" && ::messagesController.isInitialized) {
+            messagesController.setTabActive(true)
+        }
+    }
+
+    override fun onPause() {
+        if (::messagesController.isInitialized) {
+            messagesController.setTabActive(false)
+        }
+        super.onPause()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         applyResponsiveLayout()
+        if (::messagesController.isInitialized) {
+            messagesController.onConfigurationChanged()
+        }
     }
 
     private fun applyResponsiveLayout() {
@@ -374,14 +463,17 @@ class MainActivity : AppCompatActivity() {
         }
         binding.tabMessages.setOnClickListener {
             sound.playPat()
-            val c = state?.child
-            val chatAndReq = (c?.unreadChat ?: 0) + (c?.pendingFriendRequests ?: 0)
-            val mailUnread = c?.unreadLetters ?: 0
-            val initMode = if (chatAndReq == 0 && mailUnread > 0) "mail" else "chat"
-            val intent = Intent(this, FriendsActivity::class.java).apply {
-                putExtra(FriendsActivity.EXTRA_INITIAL_MODE, initMode)
+            if (activeNavTab == "messages") {
+                messagesController.handleTabRetap()
+            } else {
+                val c = state?.child
+                val chatAndReq = (c?.unreadChat ?: 0) + (c?.pendingFriendRequests ?: 0)
+                val mailUnread = c?.unreadLetters ?: 0
+                if (chatAndReq == 0 && mailUnread > 0) {
+                    messagesController.openInitialMode("mail")
+                }
+                switchMainNav("messages")
             }
-            mailboxLauncher.launch(intent)
         }
 
         binding.petStageView.setOnClickListener {
@@ -428,7 +520,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnUndo.setOnClickListener { performUndo() }
         binding.btnCheckinHistory.setOnClickListener {
             sound.playPat()
-            showCheckinLogsDialog()
+            historyLauncher.launch(Intent(this, CheckinHistoryActivity::class.java))
         }
         switchMainNav("home")
     }
@@ -925,19 +1017,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         val msgBadge = c.unreadChat + c.pendingFriendRequests + c.unreadLetters
-        if (msgBadge > 0) {
-            binding.tabMessages.text = "💬 消息($msgBadge)"
-            binding.tabMessages.setTextColor(0xFFB86511.toInt())
-        } else {
-            binding.tabMessages.text = "💬 消息"
-            binding.tabMessages.setTextColor(0xFF2F6B4F.toInt())
-        }
+        updateMessagesTabBadge(msgBadge)
 
         binding.tabDiscover.text = if (c.coupons > 0) "🧭 发现·${c.coupons}蛋" else "🧭 发现"
         renderDiscoverModules(st)
 
         val totalDays = st.logs.map { it.checkinDate }.toSet().size
-        val doneCount = st.tasks.count { st.todayDoneIds.contains(it.id) }
+        val doneCount = st.tasks.count { st.todayDoneIds.contains(it.id) || (st.todayTaskCounts[it.id] ?: 0) >= it.effectiveMaxCheckins() }
         binding.tvStatsRow.text = "陪伴 $totalDays 天 · 今日已完成 $doneCount/${st.tasks.size} · 成长值 ${c.xp}"
         binding.tvTodayBadge.text = "$doneCount/${st.tasks.size}"
 
@@ -1016,18 +1102,21 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        val todayPhotoByTask = mutableMapOf<String, String>()
+        val todayPhotosByTask = mutableMapOf<String, MutableList<CheckinLog>>()
         val todayDate = st.today.ifEmpty { todayStr() }
         for (l in st.logs) {
             if (l.checkinDate == todayDate && l.hasPhoto && l.photoUrl.isNotEmpty() && l.taskId.isNotEmpty()) {
-                todayPhotoByTask[l.taskId] = l.photoUrl
+                todayPhotosByTask.getOrPut(l.taskId) { mutableListOf() }.add(l)
             }
         }
 
         for (t in st.tasks) {
-            val done = st.todayDoneIds.contains(t.id)
+            val maxP = t.effectiveMaxCheckins()
+            val curCnt = st.todayTaskCounts[t.id] ?: 0
+            val done = st.todayDoneIds.contains(t.id) || curCnt >= maxP
             val isRope = t.taskType == "rope_jump"
-            val photoUrl = todayPhotoByTask[t.id]
+            val taskPhotos = todayPhotosByTask[t.id].orEmpty()
+            val photoUrl = taskPhotos.lastOrNull()?.photoUrl
 
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -1087,12 +1176,13 @@ class MainActivity : AppCompatActivity() {
             leftCol.addView(titleRow)
 
             val subText = when {
-                done && !photoUrl.isNullOrEmpty() -> "📷 今日已完成并上传成果照片 · 点击查看照片"
+                done && taskPhotos.isNotEmpty() -> "📷 今日已完成（共 ${taskPhotos.size} 张照片） · 点击查看照片"
                 done -> "今日已完成！"
                 isRope -> "🪢 AI 跳绳：${t.durationSec} 秒跳够 ${t.targetCount} 个 · 点击开启镜头"
-                t.timerMode == "countdown" -> "⏱️ 倒计时 ${(t.durationSec / 60).coerceAtLeast(1)} 分钟${if (t.requirePhoto) " · 需拍照" else ""} · 点击开始专注"
-                t.timerMode == "countup" -> "⏱️ 正计时专注${if (t.requirePhoto) " · 需拍照" else ""} · 点击开始计时"
-                t.requirePhoto -> "📷 需拍照留证 · 点击拍照完成打卡"
+                t.timerMode == "countdown" -> "⏱️ 倒计时 ${(t.durationSec / 60).coerceAtLeast(1)} 分钟${if (t.requirePhoto) " · 支持拍照" else ""} · 点击开始专注"
+                t.timerMode == "countup" -> "⏱️ 正计时专注${if (t.requirePhoto) " · 支持拍照" else ""} · 点击开始计时"
+                t.requirePhoto && maxP > 1 -> "📷 今日已打卡 $curCnt/$maxP 次 · 可继续拍照或直接打卡"
+                t.requirePhoto -> "📷 支持拍照留证（不强制，可直接打卡）"
                 t.scope == "selected" -> "⭐ 专属任务 · 点击直接打卡喂宠"
                 else -> "✨ 点击直接完成打卡喂宠"
             }
@@ -1101,7 +1191,7 @@ class MainActivity : AppCompatActivity() {
                 textSize = 12f
                 setTextColor(
                     when {
-                        done && !photoUrl.isNullOrEmpty() -> 0xFF2F6B4F.toInt()
+                        done && taskPhotos.isNotEmpty() -> 0xFF2F6B4F.toInt()
                         isRope && !done -> 0xFFB86511.toInt()
                         else -> 0xFF8A7E6E.toInt()
                     }
@@ -1112,8 +1202,9 @@ class MainActivity : AppCompatActivity() {
 
             val ptsTv = TextView(this).apply {
                 text = when {
-                    done -> if (!photoUrl.isNullOrEmpty()) "📷 查看" else "已领"
+                    done -> if (taskPhotos.isNotEmpty()) "📷 查看(${taskPhotos.size})" else "已领"
                     !isRope && t.timerMode == "none" && !t.requirePhoto -> "✓ 打卡 +${t.pts}"
+                    maxP > 1 -> "$curCnt/$maxP · +${t.pts}"
                     else -> "+${t.pts}"
                 }
                 textSize = 13f
@@ -1137,6 +1228,25 @@ class MainActivity : AppCompatActivity() {
             }
 
             card.addView(leftCol)
+            if (!done && taskPhotos.isNotEmpty()) {
+                val previewChip = TextView(this).apply {
+                    text = "📷 ${taskPhotos.size}张"
+                    textSize = 11.5f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(0xFF2F6B4F.toInt())
+                    setPadding(dp(9), dp(5), dp(9), dp(5))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(99).toFloat()
+                        setColor(0xFFEAF5EE.toInt())
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(6) }
+                    setOnClickListener { showCheckinPhotosDialog(t.label, taskPhotos) }
+                }
+                card.addView(previewChip)
+            }
             card.addView(ptsTv)
 
             if (!done) {
@@ -1166,7 +1276,7 @@ class MainActivity : AppCompatActivity() {
                 card.setOnClickListener { launchTaskFlow() }
             } else if (!photoUrl.isNullOrEmpty()) {
                 card.setOnClickListener {
-                    showCheckinPhotoViewDialog(t.label, photoUrl)
+                    showCheckinPhotosDialog(t.label, taskPhotos)
                 }
             }
             binding.tasksContainer.addView(card)
@@ -1271,11 +1381,16 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(20), dp(14), dp(20), dp(8))
         }
 
+        val maxP = task.effectiveMaxCheckins()
+        val curCnt = state?.todayTaskCounts?.get(task.id) ?: 0
         val descTv = TextView(this).apply {
-            text = if (actualCount != null) {
-                "🎉 跳绳挑战达标（$actualCount 个）！\n可以拍一张照片留念，或直接完成打卡领 +${task.pts} 成长值。"
-            } else {
-                "拍一张作业或完成成果的照片，爸妈在手机上就能看到你的努力啦！"
+            text = when {
+                actualCount != null ->
+                    "🎉 跳绳挑战达标（$actualCount 个）！\n可以拍一张照片留念，或直接完成打卡领 +${task.pts} 成长值。"
+                maxP > 1 ->
+                    "今天已完成 $curCnt/$maxP 次打卡！\n你可以再拍一张成果照片留念，也可以不拍照直接完成这次打卡。"
+                else ->
+                    "你可以拍一张作业或完成成果的照片给爸妈看，也可以不拍照直接完成打卡！"
             }
             textSize = 13.5f
             setTextColor(0xFF5C5347.toInt())
@@ -1317,7 +1432,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(btnCamera)
 
         val btnSubmit = Button(this).apply {
-            text = if (task.requirePhoto) "📷 请先拍照再打卡 (+${task.pts})" else "✅ 直接完成打卡 (+${task.pts})"
+            text = "✅ 不拍照，直接打卡 (+${task.pts})"
             textSize = 14f
             setAllCaps(false)
             setTextColor(Color.WHITE)
@@ -1351,17 +1466,75 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnSubmit.setOnClickListener {
-            if (task.requirePhoto && capturedPhotoData == null) {
-                sound.playError()
-                Toast.makeText(this, "这项任务要求先拍照留证哦！", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
             pendingPhotoCallback = null
             dialog.dismiss()
             submitCheckin(task.id, actualCount, actualDuration, capturedPhotoData)
         }
 
         dialog.show()
+    }
+
+    private fun showCheckinPhotosDialog(taskLabel: String, photos: List<CheckinLog>) {
+        if (photos.size <= 1) {
+            val pUrl = photos.firstOrNull()?.photoUrl.orEmpty()
+            if (pUrl.isNotEmpty()) showCheckinPhotoViewDialog(taskLabel, pUrl)
+            return
+        }
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+        }
+        val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        photos.forEachIndexed { idx, log ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(10), dp(10), dp(10))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(0xFFFFFDF9.toInt())
+                    setStroke(dp(1), 0xFFE5DCCB.toInt())
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(10) }
+            }
+            val tm = if (log.createdAt > 0) " · " + timeFmt.format(Date(log.createdAt)) else ""
+            card.addView(TextView(this).apply {
+                text = "第 ${idx + 1} 张$tm"
+                textSize = 13f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(0xFF2F6B4F.toInt())
+                setPadding(0, 0, 0, dp(6))
+            })
+            val iv = ImageView(this).apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                adjustViewBounds = true
+                maxHeight = dp(220)
+                tag = log.photoUrl
+            }
+            api.fetchBitmap(log.photoUrl) { bmp ->
+                if (bmp != null && iv.tag == log.photoUrl) {
+                    iv.setImageBitmap(bmp)
+                }
+            }
+            card.addView(iv)
+            if (log.aiReviewComment.isNotEmpty()) {
+                card.addView(TextView(this).apply {
+                    text = "💡 小伙伴评语：${log.aiReviewComment}"
+                    textSize = 12f
+                    setTextColor(0xFFB8621B.toInt())
+                    setPadding(0, dp(6), 0, 0)
+                })
+            }
+            wrap.addView(card)
+        }
+        val sv = ScrollView(this).apply { addView(wrap) }
+        AlertDialog.Builder(this)
+            .setTitle("📷 $taskLabel · 今日照片（${photos.size} 张）")
+            .setView(sv)
+            .setPositiveButton("关闭", null)
+            .show()
     }
 
     private fun showCheckinPhotoViewDialog(taskLabel: String, photoUrl: String) {
@@ -1477,15 +1650,45 @@ class MainActivity : AppCompatActivity() {
         ropeChallengeLauncher.launch(intent)
     }
 
+    private fun updateMessagesTabBadge(count: Int) {
+        msgUnreadBadgeCount = count
+        if (count > 0) {
+            binding.tabMessages.text = "💬 消息($count)"
+            binding.tabMessages.setTextColor(0xFFB86511.toInt())
+        } else {
+            binding.tabMessages.text = "💬 消息"
+            binding.tabMessages.setTextColor(
+                if (activeNavTab == "messages") 0xFF2F6B4F.toInt() else 0xFF7D7263.toInt()
+            )
+        }
+    }
+
     private fun switchMainNav(tab: String) {
+        val prev = activeNavTab
         activeNavTab = tab
+        val isHome = tab == "home"
+        val isMsg = tab == "messages"
         val isDiscover = tab == "discover"
-        binding.mainSwipeRefresh.visibility = if (isDiscover) View.GONE else View.VISIBLE
+        binding.mainSwipeRefresh.visibility = if (isHome) View.VISIBLE else View.GONE
+        binding.messagesPane.root.visibility = if (isMsg) View.VISIBLE else View.GONE
         binding.discoverScroll.visibility = if (isDiscover) View.VISIBLE else View.GONE
-        binding.tabHome.setTextColor(if (!isDiscover) 0xFF2F6B4F.toInt() else 0xFF7D7263.toInt())
-        binding.tabHome.setBackgroundColor(if (!isDiscover) 0xFFEAF3EE.toInt() else Color.TRANSPARENT)
+
+        binding.tabHome.setTextColor(if (isHome) 0xFF2F6B4F.toInt() else 0xFF7D7263.toInt())
+        binding.tabHome.setBackgroundColor(if (isHome) 0xFFEAF3EE.toInt() else Color.TRANSPARENT)
+
+        binding.tabMessages.setBackgroundColor(if (isMsg) 0xFFEAF3EE.toInt() else Color.TRANSPARENT)
+        updateMessagesTabBadge(msgUnreadBadgeCount)
+
         binding.tabDiscover.setTextColor(if (isDiscover) 0xFF2F6B4F.toInt() else 0xFF7D7263.toInt())
         binding.tabDiscover.setBackgroundColor(if (isDiscover) 0xFFEAF3EE.toInt() else Color.TRANSPARENT)
+
+        if (::messagesController.isInitialized) {
+            messagesController.setTabActive(isMsg)
+        }
+        if (prev == "messages" && !isMsg && messagesDirty) {
+            messagesDirty = false
+            loadChildState()
+        }
     }
 
     private data class DiscoverModuleSpec(
@@ -1633,111 +1836,6 @@ class MainActivity : AppCompatActivity() {
             })
             container.addView(card)
         }
-    }
-
-    private fun showCheckinLogsDialog() {
-        val st = state
-        val logs = st?.logs?.reversed().orEmpty()
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(8))
-        }
-        if (logs.isEmpty()) {
-            root.addView(TextView(this).apply {
-                text = "还没有打卡记录哦，快去完成今天的第一个小任务吧~"
-                textSize = 14f
-                setTextColor(0xFF7D7263.toInt())
-                gravity = Gravity.CENTER
-                setPadding(dp(12), dp(24), dp(12), dp(24))
-            })
-        } else {
-            val today = st?.today?.ifEmpty { todayStr() } ?: todayStr()
-            logs.take(40).forEach { log ->
-                val item = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(dp(12), dp(10), dp(12), dp(10))
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(10).toFloat()
-                        setColor(if (log.checkinDate == today) 0xFFF2F8F4.toInt() else 0xFFFFFDF9.toInt())
-                        setStroke(dp(1), 0xFFE5DCCB.toInt())
-                    }
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(8) }
-                }
-                val topRow = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                }
-                val dateLabel = if (log.checkinDate == today) "今天" else log.checkinDate
-                topRow.addView(TextView(this).apply {
-                    text = "[$dateLabel] ${log.taskLabel}"
-                    textSize = 14f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(0xFF233128.toInt())
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                })
-                topRow.addView(TextView(this).apply {
-                    text = "+${log.pts}成长值"
-                    textSize = 12f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(0xFF2F6B4F.toInt())
-                })
-                item.addView(topRow)
-
-                val details = mutableListOf<String>()
-                if (log.actualCount != null && log.actualCount > 0) details.add("🪢 ${log.actualCount} 个")
-                if (log.actualDuration != null && log.actualDuration > 0) {
-                    val m = log.actualDuration / 60
-                    val s = log.actualDuration % 60
-                    details.add(if (m > 0) "⏱️ ${m}分${s}秒" else "⏱️ ${s}秒")
-                }
-                if (details.isNotEmpty() || (log.hasPhoto && log.photoUrl.isNotEmpty())) {
-                    val subRow = LinearLayout(this).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                        setPadding(0, dp(4), 0, 0)
-                    }
-                    subRow.addView(TextView(this).apply {
-                        text = details.joinToString(" · ")
-                        textSize = 12f
-                        setTextColor(0xFF7D7263.toInt())
-                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                    })
-                    if (log.hasPhoto && log.photoUrl.isNotEmpty()) {
-                        subRow.addView(Button(this).apply {
-                            text = "📷 查看照片"
-                            textSize = 11.5f
-                            isAllCaps = false
-                            setTextColor(0xFF2F6B4F.toInt())
-                            setPadding(dp(8), 0, dp(8), 0)
-                            layoutParams = LinearLayout.LayoutParams(
-                                LinearLayout.LayoutParams.WRAP_CONTENT,
-                                dp(30)
-                            )
-                            setOnClickListener { showCheckinPhotoViewDialog(log.taskLabel, log.photoUrl) }
-                        })
-                    }
-                    item.addView(subRow)
-                }
-                if (log.aiReviewComment.isNotEmpty()) {
-                    item.addView(TextView(this).apply {
-                        text = "💡 小伙伴评语：${log.aiReviewComment}"
-                        textSize = 12f
-                        setTextColor(0xFFB8621B.toInt())
-                        setPadding(0, dp(4), 0, 0)
-                    })
-                }
-                root.addView(item)
-            }
-        }
-        val scroll = ScrollView(this).apply { addView(root) }
-        AlertDialog.Builder(this)
-            .setTitle("📋 我的打卡记录（共 ${logs.size} 条）")
-            .setView(scroll)
-            .setPositiveButton("关闭", null)
-            .show()
     }
 
     private fun submitCheckin(
@@ -2593,6 +2691,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         uiHandler.removeCallbacksAndMessages(null)
+        if (::messagesController.isInitialized) messagesController.onDestroy()
         updater.shutdown()
         sound.release()
         api.shutdown()

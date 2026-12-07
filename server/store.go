@@ -234,6 +234,7 @@ func (s *Store) initSchema() error {
 			target_count INTEGER NOT NULL DEFAULT 60,
 			timer_mode TEXT NOT NULL DEFAULT 'none',
 			require_photo INTEGER NOT NULL DEFAULT 0,
+			max_photos INTEGER NOT NULL DEFAULT 1,
 			repeat_mode TEXT NOT NULL DEFAULT 'daily',
 			repeat_days TEXT NOT NULL DEFAULT '1,2,3,4,5,6,7',
 			due_date TEXT NOT NULL DEFAULT '',
@@ -258,9 +259,9 @@ func (s *Store) initSchema() error {
 			actual_count INTEGER,
 			actual_duration INTEGER,
 			checkin_date TEXT NOT NULL,
-			created_at INTEGER NOT NULL,
-			UNIQUE(child_id, task_id, checkin_date)
+			created_at INTEGER NOT NULL
 		);
+		CREATE INDEX IF NOT EXISTS idx_checkin_child_task_date ON checkin_logs(child_id, task_id, checkin_date);
 
 		CREATE TABLE IF NOT EXISTS custom_species (
 			id TEXT PRIMARY KEY,
@@ -500,6 +501,7 @@ func (s *Store) initSchema() error {
 		{"tasks", "target_count", "target_count INTEGER NOT NULL DEFAULT 60"},
 		{"tasks", "timer_mode", "timer_mode TEXT NOT NULL DEFAULT 'none'"},
 		{"tasks", "require_photo", "require_photo INTEGER NOT NULL DEFAULT 0"},
+		{"tasks", "max_photos", "max_photos INTEGER NOT NULL DEFAULT 1"},
 		{"tasks", "repeat_mode", "repeat_mode TEXT NOT NULL DEFAULT 'daily'"},
 		{"tasks", "repeat_days", "repeat_days TEXT NOT NULL DEFAULT '1,2,3,4,5,6,7'"},
 		{"tasks", "due_date", "due_date TEXT NOT NULL DEFAULT ''"},
@@ -512,6 +514,9 @@ func (s *Store) initSchema() error {
 		if err := s.ensureColumn(m[0], m[1], m[2]); err != nil {
 			return err
 		}
+	}
+	if err := s.migrateCheckinLogsMultiCheckin(); err != nil {
+		return err
 	}
 	if err := s.db.ExecRaw("CREATE UNIQUE INDEX IF NOT EXISTS idx_children_username ON children(username) WHERE username != ''"); err != nil {
 		return err
@@ -1013,6 +1018,7 @@ type TaskDTO struct {
 	TargetCount      int      `json:"target_count"`
 	TimerMode        string   `json:"timer_mode"`
 	RequirePhoto     bool     `json:"require_photo"`
+	MaxPhotos        int      `json:"max_photos"`
 	RepeatMode       string   `json:"repeat_mode"`
 	RepeatDays       string   `json:"repeat_days"`
 	DueDate          string   `json:"due_date"`
@@ -1090,17 +1096,18 @@ type ChildSummaryDTO struct {
 }
 
 type ChildStateDTO struct {
-	Family       FamilyDTO         `json:"family"`
-	ChildCount   int               `json:"child_count"`
-	Child        ChildSummaryDTO   `json:"child"`
-	Tasks        []TaskDTO         `json:"tasks"`
-	TodayDoneIDs []string          `json:"today_done_ids"`
-	Logs         []CheckinLogDTO   `json:"logs"`
-	Owned        map[string]string `json:"owned"`
-	Pets         []ChildPetDTO     `json:"pets"`
-	Catalog      []Species         `json:"catalog"`
-	Polaroids    []PolaroidDTO     `json:"polaroids"`
-	Today        string            `json:"today"`
+	Family          FamilyDTO         `json:"family"`
+	ChildCount      int               `json:"child_count"`
+	Child           ChildSummaryDTO   `json:"child"`
+	Tasks           []TaskDTO         `json:"tasks"`
+	TodayDoneIDs    []string          `json:"today_done_ids"`
+	TodayTaskCounts map[string]int    `json:"today_task_counts,omitempty"`
+	Logs            []CheckinLogDTO   `json:"logs"`
+	Owned           map[string]string `json:"owned"`
+	Pets            []ChildPetDTO     `json:"pets"`
+	Catalog         []Species         `json:"catalog"`
+	Polaroids       []PolaroidDTO     `json:"polaroids"`
+	Today           string            `json:"today"`
 }
 
 type AppReleaseDTO struct {
@@ -1370,7 +1377,7 @@ func isTaskActiveOnDate(t TaskDTO, dateStr string) bool {
 func (s *Store) getTasksForChildLocked(tx *Tx, familyID, childID, todayStr string) ([]TaskDTO, error) {
 	tasks := make([]TaskDTO, 0)
 	err := tx.Query(`
-		SELECT t.id, t.emoji, t.icon_url, t.label, t.pts, t.scope, t.task_type, t.duration_sec, t.target_count, t.timer_mode, t.require_photo, t.repeat_mode, t.repeat_days, t.due_date, t.enabled, t.sort_order
+		SELECT t.id, t.emoji, t.icon_url, t.label, t.pts, t.scope, t.task_type, t.duration_sec, t.target_count, t.timer_mode, t.require_photo, COALESCE(t.max_photos, 1), t.repeat_mode, t.repeat_days, t.due_date, t.enabled, t.sort_order
 		FROM tasks t
 		WHERE t.family_id = ? AND t.enabled = 1
 		  AND (
@@ -1379,6 +1386,7 @@ func (s *Store) getTasksForChildLocked(tx *Tx, familyID, childID, todayStr strin
 		  )
 		ORDER BY t.sort_order ASC, t.created_at ASC
 	`, func(r SQLiteRow) error {
+		reqPhoto := r.Int(10) != 0
 		t := TaskDTO{
 			ID:           r.String(0),
 			Emoji:        r.String(1),
@@ -1390,12 +1398,13 @@ func (s *Store) getTasksForChildLocked(tx *Tx, familyID, childID, todayStr strin
 			DurationSec:  r.Int(7),
 			TargetCount:  r.Int(8),
 			TimerMode:    r.String(9),
-			RequirePhoto: r.Int(10) != 0,
-			RepeatMode:   r.String(11),
-			RepeatDays:   r.String(12),
-			DueDate:      r.String(13),
-			Enabled:      r.Int(14) != 0,
-			SortOrder:    r.Int(15),
+			RequirePhoto: reqPhoto,
+			MaxPhotos:    NormalizeTaskMaxPhotos(reqPhoto, r.Int(11)),
+			RepeatMode:   r.String(12),
+			RepeatDays:   r.String(13),
+			DueDate:      r.String(14),
+			Enabled:      r.Int(15) != 0,
+			SortOrder:    r.Int(16),
 		}
 		if todayStr == "" || isTaskActiveOnDate(t, todayStr) {
 			tasks = append(tasks, t)
@@ -1535,7 +1544,7 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 	}
 
 	logs := make([]CheckinLogDTO, 0)
-	todayDone := make([]string, 0)
+	todayCounts := make(map[string]int)
 	_ = tx.Query(`
 		SELECT id, task_id, task_label, pts, actual_count, actual_duration, LENGTH(photo_data) > 0, checkin_date, created_at, COALESCE(ai_review, '')
 		FROM checkin_logs WHERE child_id = ? ORDER BY created_at ASC
@@ -1556,7 +1565,7 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 		}
 		cDate := r.String(7)
 		if cDate == todayStr && tid != "" {
-			todayDone = append(todayDone, tid)
+			todayCounts[tid]++
 		}
 		logs = append(logs, CheckinLogDTO{
 			ID:             id,
@@ -1573,6 +1582,7 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 		})
 		return nil
 	}, childID)
+	todayDone := computeTodayDoneIDs(tasks, todayCounts)
 
 	owned := make(map[string]string)
 	for _, p := range pets {
@@ -1613,17 +1623,18 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 	}, familyID)
 
 	return &ChildStateDTO{
-		Family:       fam,
-		ChildCount:   childCount,
-		Child:        child,
-		Tasks:        tasks,
-		TodayDoneIDs: todayDone,
-		Logs:         logs,
-		Owned:        owned,
-		Pets:         pets,
-		Catalog:      catalog,
-		Polaroids:    polaroids,
-		Today:        todayStr,
+		Family:          fam,
+		ChildCount:      childCount,
+		Child:           child,
+		Tasks:           tasks,
+		TodayDoneIDs:    todayDone,
+		TodayTaskCounts: todayCounts,
+		Logs:            logs,
+		Owned:           owned,
+		Pets:            pets,
+		Catalog:         catalog,
+		Polaroids:       polaroids,
+		Today:           todayStr,
 	}, nil
 }
 
@@ -1735,7 +1746,7 @@ func (s *Store) CheckinTask(familyID, childID, taskID, todayStr string, actualCo
 
 		var task TaskDTO
 		if err := tx.QueryRow(`
-			SELECT t.id, t.family_id, t.emoji, t.label, t.pts, t.scope, t.task_type, t.duration_sec, t.target_count, t.timer_mode, t.require_photo, t.enabled, t.sort_order
+			SELECT t.id, t.family_id, t.emoji, t.label, t.pts, t.scope, t.task_type, t.duration_sec, t.target_count, t.timer_mode, t.require_photo, COALESCE(t.max_photos, 1), t.enabled, t.sort_order
 			FROM tasks t
 			WHERE t.id = ? AND t.family_id = ? AND t.enabled = 1
 			  AND (
@@ -1743,6 +1754,7 @@ func (s *Store) CheckinTask(familyID, childID, taskID, todayStr string, actualCo
 			    OR EXISTS (SELECT 1 FROM task_assignments ta WHERE ta.task_id = t.id AND ta.child_id = ?)
 			  )
 		`, func(r SQLiteRow) error {
+			reqPhoto := r.Int(10) != 0
 			task = TaskDTO{
 				ID:           r.String(0),
 				FamilyID:     r.String(1),
@@ -1754,21 +1766,27 @@ func (s *Store) CheckinTask(familyID, childID, taskID, todayStr string, actualCo
 				DurationSec:  r.Int(7),
 				TargetCount:  r.Int(8),
 				TimerMode:    r.String(9),
-				RequirePhoto: r.Int(10) != 0,
-				Enabled:      r.Int(11) != 0,
-				SortOrder:    r.Int(12),
+				RequirePhoto: reqPhoto,
+				MaxPhotos:    NormalizeTaskMaxPhotos(reqPhoto, r.Int(11)),
+				Enabled:      r.Int(12) != 0,
+				SortOrder:    r.Int(13),
 			}
 			return nil
 		}, taskID, familyID, childID); err != nil {
 			return errors.New("该任务未分配给你或已停用")
 		}
 
-		var dupID string
-		if err := tx.QueryRow("SELECT id FROM checkin_logs WHERE child_id = ? AND task_id = ? AND checkin_date = ?", func(r SQLiteRow) error {
-			dupID = r.String(0)
+		maxAllowed := taskMaxCheckins(task)
+		var todayCount int
+		_ = tx.QueryRow("SELECT COUNT(*) FROM checkin_logs WHERE child_id = ? AND task_id = ? AND checkin_date = ?", func(r SQLiteRow) error {
+			todayCount = r.Int(0)
 			return nil
-		}, childID, taskID, todayStr); err == nil && dupID != "" {
-			return errors.New("今天这项已经打过卡啦")
+		}, childID, taskID, todayStr)
+		if todayCount >= maxAllowed {
+			if maxAllowed <= 1 {
+				return errors.New("今天这项已经打过卡啦")
+			}
+			return fmt.Errorf("这项任务今天已完成 %d/%d 次打卡啦！", todayCount, maxAllowed)
 		}
 
 		var actualCount *int
@@ -1793,9 +1811,6 @@ func (s *Store) CheckinTask(familyID, childID, taskID, todayStr string, actualCo
 		} else if actualDurationIn != nil && *actualDurationIn > 0 {
 			dur := *actualDurationIn
 			actualDuration = &dur
-		}
-		if task.RequirePhoto && cleanPhoto == "" {
-			return errors.New("这项任务要求先拍照留证哦！")
 		}
 
 		prevLv := LevelForXP(curXP)
@@ -1888,9 +1903,9 @@ func (s *Store) ParentCheckin(familyID, childID, taskID, todayStr string) error 
 			return errors.New("孩子档案不存在")
 		}
 		var label string
-		var pts int
+		var pts, reqPhotoInt, maxPhotosInt int
 		if err := tx.QueryRow(`
-			SELECT t.label, t.pts
+			SELECT t.label, t.pts, t.require_photo, COALESCE(t.max_photos, 1)
 			FROM tasks t
 			WHERE t.id = ? AND t.family_id = ? AND t.enabled = 1
 			  AND (
@@ -1900,16 +1915,23 @@ func (s *Store) ParentCheckin(familyID, childID, taskID, todayStr string) error 
 		`, func(r SQLiteRow) error {
 			label = r.String(0)
 			pts = r.Int(1)
+			reqPhotoInt = r.Int(2)
+			maxPhotosInt = r.Int(3)
 			return nil
 		}, taskID, familyID, childID); err != nil {
 			return errors.New("该任务未分配给该孩子或已停用")
 		}
-		var dupID string
-		if err := tx.QueryRow("SELECT id FROM checkin_logs WHERE child_id = ? AND task_id = ? AND checkin_date = ?", func(r SQLiteRow) error {
-			dupID = r.String(0)
+		maxAllowed := NormalizeTaskMaxPhotos(reqPhotoInt != 0, maxPhotosInt)
+		var todayCount int
+		_ = tx.QueryRow("SELECT COUNT(*) FROM checkin_logs WHERE child_id = ? AND task_id = ? AND checkin_date = ?", func(r SQLiteRow) error {
+			todayCount = r.Int(0)
 			return nil
-		}, childID, taskID, todayStr); err == nil && dupID != "" {
-			return errors.New("今天这项已经打过卡啦")
+		}, childID, taskID, todayStr)
+		if todayCount >= maxAllowed {
+			if maxAllowed <= 1 {
+				return errors.New("今天这项已经打过卡啦")
+			}
+			return fmt.Errorf("这项任务今天已完成 %d/%d 次打卡啦", todayCount, maxAllowed)
 		}
 		logID := GenID("log_")
 		if _, err := tx.Exec(
@@ -2583,8 +2605,9 @@ func (s *Store) TakePolaroid(familyID, childID string, avatarIdx int, noteText, 
 func (s *Store) getFamilyTasksWithAssignmentsLocked(tx *Tx, familyID string) ([]TaskDTO, error) {
 	tasks := make([]TaskDTO, 0)
 	if err := tx.Query(
-		"SELECT id, family_id, emoji, icon_url, label, pts, scope, task_type, duration_sec, target_count, timer_mode, require_photo, repeat_mode, repeat_days, due_date, enabled, sort_order, created_at FROM tasks WHERE family_id = ? ORDER BY sort_order ASC, created_at ASC",
+		"SELECT id, family_id, emoji, icon_url, label, pts, scope, task_type, duration_sec, target_count, timer_mode, require_photo, COALESCE(max_photos, 1), repeat_mode, repeat_days, due_date, enabled, sort_order, created_at FROM tasks WHERE family_id = ? ORDER BY sort_order ASC, created_at ASC",
 		func(r SQLiteRow) error {
+			reqPhoto := r.Int(11) != 0
 			tasks = append(tasks, TaskDTO{
 				ID:               r.String(0),
 				FamilyID:         r.String(1),
@@ -2597,13 +2620,14 @@ func (s *Store) getFamilyTasksWithAssignmentsLocked(tx *Tx, familyID string) ([]
 				DurationSec:      r.Int(8),
 				TargetCount:      r.Int(9),
 				TimerMode:        r.String(10),
-				RequirePhoto:     r.Int(11) != 0,
-				RepeatMode:       r.String(12),
-				RepeatDays:       r.String(13),
-				DueDate:          r.String(14),
-				Enabled:          r.Int(15) != 0,
-				SortOrder:        r.Int(16),
-				CreatedAt:        r.Int64(17),
+				RequirePhoto:     reqPhoto,
+				MaxPhotos:        NormalizeTaskMaxPhotos(reqPhoto, r.Int(12)),
+				RepeatMode:       r.String(13),
+				RepeatDays:       r.String(14),
+				DueDate:          r.String(15),
+				Enabled:          r.Int(16) != 0,
+				SortOrder:        r.Int(17),
+				CreatedAt:        r.Int64(18),
 				AssignedChildIDs: make([]string, 0),
 			})
 			return nil
@@ -2698,11 +2722,15 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 		childrenEnriched := make([]map[string]any, 0, len(rawKids))
 		for _, c := range rawKids {
 			myTasks, _ := s.getTasksForChildLocked(tx, familyID, c.id, todayStr)
-			todayDone := make([]string, 0)
+			todayCounts := make(map[string]int)
 			_ = tx.Query("SELECT task_id FROM checkin_logs WHERE child_id = ? AND checkin_date = ?", func(r SQLiteRow) error {
-				todayDone = append(todayDone, r.String(0))
+				tid := r.String(0)
+				if tid != "" {
+					todayCounts[tid]++
+				}
 				return nil
 			}, c.id, todayStr)
+			todayDone := computeTodayDoneIDs(myTasks, todayCounts)
 
 			recentLogs := make([]CheckinLogDTO, 0)
 			_ = tx.Query("SELECT id, task_id, task_label, pts, actual_count, actual_duration, LENGTH(photo_data) > 0, checkin_date, created_at FROM checkin_logs WHERE child_id = ? ORDER BY created_at DESC LIMIT 12", func(r SQLiteRow) error {
@@ -2768,6 +2796,7 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 				"active_companion":  activeSp,
 				"tasks":             myTasks,
 				"today_done_ids":    todayDone,
+				"today_task_counts": todayCounts,
 				"recent_logs":       recentLogs,
 				"total_days":        totalDays,
 				"owned_count":       len(pets),
@@ -3253,6 +3282,7 @@ type TaskInput struct {
 	TargetCount  *int     `json:"target_count"`
 	TimerMode    *string  `json:"timer_mode"`
 	RequirePhoto *bool    `json:"require_photo"`
+	MaxPhotos    *int     `json:"max_photos"`
 	RepeatMode   *string  `json:"repeat_mode"`
 	RepeatDays   *string  `json:"repeat_days"`
 	DueDate      *string  `json:"due_date"`
@@ -3297,6 +3327,11 @@ func (s *Store) CreateTask(familyID string, in TaskInput) (string, error) {
 	if in.RequirePhoto != nil && *in.RequirePhoto {
 		requirePhoto = 1
 	}
+	maxPhotos := 1
+	if in.MaxPhotos != nil {
+		maxPhotos = *in.MaxPhotos
+	}
+	maxPhotos = NormalizeTaskMaxPhotos(requirePhoto != 0, maxPhotos)
 	repeatMode := "daily"
 	if in.RepeatMode != nil && (*in.RepeatMode == "once" || *in.RepeatMode == "weekly" || *in.RepeatMode == "daily") {
 		repeatMode = *in.RepeatMode
@@ -3343,8 +3378,8 @@ func (s *Store) CreateTask(familyID string, in TaskInput) (string, error) {
 			return nil
 		}, familyID)
 		if _, err := tx.Exec(
-			"INSERT INTO tasks (id, family_id, emoji, icon_url, label, pts, scope, task_type, duration_sec, target_count, timer_mode, require_photo, repeat_mode, repeat_days, due_date, enabled, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-			id, familyID, emoji, iconURL, label, pts, scope, taskType, duration, target, timerMode, requirePhoto, repeatMode, repeatDays, dueDate, maxOrder+1, nowMs(),
+			"INSERT INTO tasks (id, family_id, emoji, icon_url, label, pts, scope, task_type, duration_sec, target_count, timer_mode, require_photo, max_photos, repeat_mode, repeat_days, due_date, enabled, sort_order, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+			id, familyID, emoji, iconURL, label, pts, scope, taskType, duration, target, timerMode, requirePhoto, maxPhotos, repeatMode, repeatDays, dueDate, maxOrder+1, nowMs(),
 		); err != nil {
 			return err
 		}
@@ -3367,9 +3402,9 @@ func (s *Store) CreateTask(familyID string, in TaskInput) (string, error) {
 func (s *Store) UpdateTask(familyID, taskID string, in TaskInput) error {
 	return s.db.WithTx(func(tx *Tx) error {
 		var curEmoji, curIconURL, curLabel, curScope, curType, curTimerMode, curRepeatMode, curRepeatDays, curDueDate string
-		var curPts, curDur, curTarget, curRequirePhoto, curEnabled int
+		var curPts, curDur, curTarget, curRequirePhoto, curMaxPhotos, curEnabled int
 		if err := tx.QueryRow(
-			"SELECT emoji, icon_url, label, pts, scope, task_type, duration_sec, target_count, timer_mode, require_photo, repeat_mode, repeat_days, due_date, enabled FROM tasks WHERE id = ? AND family_id = ?",
+			"SELECT emoji, icon_url, label, pts, scope, task_type, duration_sec, target_count, timer_mode, require_photo, COALESCE(max_photos, 1), repeat_mode, repeat_days, due_date, enabled FROM tasks WHERE id = ? AND family_id = ?",
 			func(r SQLiteRow) error {
 				curEmoji = r.String(0)
 				curIconURL = r.String(1)
@@ -3381,10 +3416,11 @@ func (s *Store) UpdateTask(familyID, taskID string, in TaskInput) error {
 				curTarget = r.Int(7)
 				curTimerMode = r.String(8)
 				curRequirePhoto = r.Int(9)
-				curRepeatMode = r.String(10)
-				curRepeatDays = r.String(11)
-				curDueDate = r.String(12)
-				curEnabled = r.Int(13)
+				curMaxPhotos = r.Int(10)
+				curRepeatMode = r.String(11)
+				curRepeatDays = r.String(12)
+				curDueDate = r.String(13)
+				curEnabled = r.Int(14)
 				return nil
 			}, taskID, familyID,
 		); err != nil {
@@ -3433,6 +3469,10 @@ func (s *Store) UpdateTask(familyID, taskID string, in TaskInput) error {
 				curRequirePhoto = 0
 			}
 		}
+		if in.MaxPhotos != nil {
+			curMaxPhotos = *in.MaxPhotos
+		}
+		curMaxPhotos = NormalizeTaskMaxPhotos(curRequirePhoto != 0, curMaxPhotos)
 		if in.RepeatMode != nil && (*in.RepeatMode == "once" || *in.RepeatMode == "weekly" || *in.RepeatMode == "daily") {
 			curRepeatMode = *in.RepeatMode
 		}
@@ -3463,8 +3503,8 @@ func (s *Store) UpdateTask(familyID, taskID string, in TaskInput) error {
 			curIconURL = strings.TrimSpace(*in.IconURL)
 		}
 		if _, err := tx.Exec(
-			"UPDATE tasks SET emoji = ?, icon_url = ?, label = ?, pts = ?, scope = ?, task_type = ?, duration_sec = ?, target_count = ?, timer_mode = ?, require_photo = ?, repeat_mode = ?, repeat_days = ?, due_date = ?, enabled = ? WHERE id = ? AND family_id = ?",
-			curEmoji, curIconURL, curLabel, curPts, curScope, curType, curDur, curTarget, curTimerMode, curRequirePhoto, curRepeatMode, curRepeatDays, curDueDate, curEnabled, taskID, familyID,
+			"UPDATE tasks SET emoji = ?, icon_url = ?, label = ?, pts = ?, scope = ?, task_type = ?, duration_sec = ?, target_count = ?, timer_mode = ?, require_photo = ?, max_photos = ?, repeat_mode = ?, repeat_days = ?, due_date = ?, enabled = ? WHERE id = ? AND family_id = ?",
+			curEmoji, curIconURL, curLabel, curPts, curScope, curType, curDur, curTarget, curTimerMode, curRequirePhoto, curMaxPhotos, curRepeatMode, curRepeatDays, curDueDate, curEnabled, taskID, familyID,
 		); err != nil {
 			return err
 		}
@@ -4113,6 +4153,11 @@ func (s *Store) BatchCreateTasks(familyID string, items []TaskInput) ([]string, 
 			if in.RequirePhoto != nil && *in.RequirePhoto {
 				requirePhoto = 1
 			}
+			maxPhotos := 1
+			if in.MaxPhotos != nil {
+				maxPhotos = *in.MaxPhotos
+			}
+			maxPhotos = NormalizeTaskMaxPhotos(requirePhoto != 0, maxPhotos)
 			repeatMode := "once"
 			if in.RepeatMode != nil && (*in.RepeatMode == "once" || *in.RepeatMode == "weekly" || *in.RepeatMode == "daily") {
 				repeatMode = *in.RepeatMode
@@ -4148,8 +4193,8 @@ func (s *Store) BatchCreateTasks(familyID string, items []TaskInput) ([]string, 
 
 			tid := GenID("tsk_")
 			if _, err := tx.Exec(
-				"INSERT INTO tasks (id, family_id, emoji, icon_url, label, pts, scope, task_type, duration_sec, target_count, timer_mode, require_photo, repeat_mode, repeat_days, due_date, enabled, sort_order, created_at) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
-				tid, familyID, emoji, label, pts, scope, taskType, duration, target, timerMode, requirePhoto, repeatMode, repeatDays, dueDate, maxOrder+idx+1, nowMs(),
+				"INSERT INTO tasks (id, family_id, emoji, icon_url, label, pts, scope, task_type, duration_sec, target_count, timer_mode, require_photo, max_photos, repeat_mode, repeat_days, due_date, enabled, sort_order, created_at) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+				tid, familyID, emoji, label, pts, scope, taskType, duration, target, timerMode, requirePhoto, maxPhotos, repeatMode, repeatDays, dueDate, maxOrder+idx+1, nowMs(),
 			); err != nil {
 				return err
 			}
@@ -5402,6 +5447,86 @@ func (s *Store) UpdatePolaroidAICaption(familyID, childID, polaroidID, caption s
 }
 
 const DefaultMaxOwnedGroups = 3
+
+func NormalizeTaskMaxPhotos(requirePhoto bool, n int) int {
+	if !requirePhoto {
+		return 1
+	}
+	if n < 1 {
+		return 1
+	}
+	if n > 20 {
+		return 20
+	}
+	return n
+}
+
+func taskMaxCheckins(t TaskDTO) int {
+	return NormalizeTaskMaxPhotos(t.RequirePhoto, t.MaxPhotos)
+}
+
+func computeTodayDoneIDs(tasks []TaskDTO, counts map[string]int) []string {
+	done := make([]string, 0)
+	seen := make(map[string]bool)
+	for _, t := range tasks {
+		if counts[t.ID] >= taskMaxCheckins(t) && !seen[t.ID] {
+			seen[t.ID] = true
+			done = append(done, t.ID)
+		}
+	}
+	return done
+}
+
+func (s *Store) migrateCheckinLogsMultiCheckin() error {
+	var tblSQL string
+	_ = s.db.WithLock(func(tx *Tx) error {
+		_ = tx.QueryRow("SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = 'checkin_logs'", func(r SQLiteRow) error {
+			tblSQL = r.String(0)
+			return nil
+		})
+		return nil
+	})
+	if !strings.Contains(strings.ToUpper(tblSQL), "UNIQUE") {
+		return s.db.ExecRaw("CREATE INDEX IF NOT EXISTS idx_checkin_child_task_date ON checkin_logs(child_id, task_id, checkin_date)")
+	}
+	return s.db.WithTx(func(tx *Tx) error {
+		if _, err := tx.Exec(`
+			CREATE TABLE checkin_logs_new (
+				id TEXT PRIMARY KEY,
+				family_id TEXT NOT NULL REFERENCES families(id) ON DELETE CASCADE,
+				child_id TEXT NOT NULL REFERENCES children(id) ON DELETE CASCADE,
+				task_id TEXT NOT NULL,
+				task_label TEXT NOT NULL,
+				pts INTEGER NOT NULL,
+				actual_count INTEGER,
+				actual_duration INTEGER,
+				photo_data TEXT NOT NULL DEFAULT '',
+				ai_review TEXT NOT NULL DEFAULT '',
+				checkin_date TEXT NOT NULL,
+				created_at INTEGER NOT NULL
+			)
+		`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`
+			INSERT INTO checkin_logs_new (id, family_id, child_id, task_id, task_label, pts, actual_count, actual_duration, photo_data, ai_review, checkin_date, created_at)
+			SELECT id, family_id, child_id, task_id, task_label, pts, actual_count, actual_duration, COALESCE(photo_data, ''), COALESCE(ai_review, ''), checkin_date, created_at
+			FROM checkin_logs
+		`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DROP TABLE checkin_logs"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("ALTER TABLE checkin_logs_new RENAME TO checkin_logs"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS idx_checkin_child_task_date ON checkin_logs(child_id, task_id, checkin_date)"); err != nil {
+			return err
+		}
+		return nil
+	})
+}
 
 func NormalizeMaxOwnedGroups(n int) int {
 	if n < 0 {

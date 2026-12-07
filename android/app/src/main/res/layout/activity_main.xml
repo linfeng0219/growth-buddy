@@ -788,6 +788,15 @@
             </LinearLayout>
         </ScrollView>
 
+        <!-- 💬 消息一级页（与小屋 / 发现共用顶部 title 与底部 tab，无返回键） -->
+        <include
+            android:id="@+id/messagesPane"
+            layout="@layout/view_messages_pane"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:visibility="gone" />
+
         <!-- 底部三 Tab 主导航：🐾 小屋 / 💬 消息 / 🧭 发现 -->
         <LinearLayout
             android:layout_width="match_parent"

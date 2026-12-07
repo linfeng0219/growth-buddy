@@ -410,9 +410,13 @@
               </div>
             </div>
           </div>
-          <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--ink-soft);margin-bottom:10px;cursor:pointer">
-            <input type="checkbox" id="tRequirePhoto"> 📷 完成打卡时需拍照留念
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--ink-soft);margin-bottom:8px;cursor:pointer">
+            <input type="checkbox" id="tRequirePhoto"> 📷 支持拍照打卡（孩子可拍照留念，也可直接完成）
           </label>
+          <div id="tMaxPhotosBox" style="display:none;margin:0 0 10px 20px">
+            <label style="font-size:12px;color:var(--muted);display:block;margin-bottom:4px">每天最多拍照/打卡次数（默认 1 次，如早/中/晚吃饭可设为 3 次，最多 20 次）</label>
+            <input type="number" id="tMaxPhotos" value="1" min="1" max="20" step="1" style="max-width:120px">
+          </div>
         </div>
         <div class="field"><label>适用范围</label>
           <select id="tScope">
@@ -873,9 +877,13 @@
           </div>
         </div>
       </div>
-      <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink-soft);margin-bottom:10px;cursor:pointer">
-        <input type="checkbox" id="etRequirePhoto"> 📷 打卡需拍照留念
+      <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink-soft);margin-bottom:8px;cursor:pointer">
+        <input type="checkbox" id="etRequirePhoto"> 📷 支持拍照打卡（可拍照也可直接完成）
       </label>
+      <div id="etMaxPhotosBox" style="display:none;margin:0 0 10px 20px">
+        <label style="font-size:12px;color:var(--muted);display:block;margin-bottom:4px">每天最多拍照/打卡次数（1~20）</label>
+        <input type="number" id="etMaxPhotos" value="1" min="1" max="20" step="1" style="max-width:120px">
+      </div>
     </div>
     <div class="field"><label>适用范围</label>
       <select id="etScope"><option value="all">全体孩子都有</option><option value="selected">指定孩子</option></select>
@@ -1594,6 +1602,7 @@
     if(isWriting){
       if(!manualPhotoTouched){
         $id("tRequirePhoto").checked=true;
+        $id("tMaxPhotosBox").style.display="block";
       }
       if(!manualTimerTouched){
         $id("tTimerMode").value="countup";
@@ -1624,6 +1633,10 @@
   });
   $id("tRequirePhoto").addEventListener("change",function(){
     manualPhotoTouched=true;
+    $id("tMaxPhotosBox").style.display=this.checked?"block":"none";
+  });
+  $id("etRequirePhoto").addEventListener("change",function(){
+    $id("etMaxPhotosBox").style.display=this.checked?"block":"none";
   });
   $id("etType").addEventListener("change",function(){
     var isRope=this.value==="rope_jump";
@@ -2026,7 +2039,8 @@
         h+='<span class="tag-sel" style="background:#e8f4ec;color:#2f6b4f">⏱️ 正计时</span>';
       }
       if(t.require_photo){
-        h+='<span class="tag-sel" style="background:#fdf2e9;color:#b8621b">📷 需拍照</span>';
+        var mp=(t.max_photos&&t.max_photos>1)?t.max_photos:1;
+        h+='<span class="tag-sel" style="background:#fdf2e9;color:#b8621b">'+(mp>1?('📷 最多 '+mp+' 次/天'):'📷 支持拍照')+'</span>';
       }
     }
     return h;
@@ -2048,6 +2062,7 @@
       if(!curKid.tasks.length){plist.innerHTML='<div style="color:var(--muted);font-size:13px">该孩子当前没有启用中的任务。</div>';}
       else{
         var doneSet={};curKid.today_done_ids.forEach(function(id){doneSet[id]=1;});
+        var taskCntMap=curKid.today_task_counts||{};
         var todayPhotoByTask={};
         (curKid.recent_logs||[]).forEach(function(l){
           if(l.checkin_date===today()&&l.has_photo&&l.photo_url){
@@ -2060,9 +2075,12 @@
           var tag=t.scope==="all"?'<span class="tag-all">全体通用</span>':'<span class="tag-sel">指定/专有</span>';
           var pLog=todayPhotoByTask[t.id]||todayPhotoByTask["lbl:"+t.label]||null;
           var phBtn=pLog?' <button type="button" class="photo-pill task-photo-btn">📷 查看今日照片</button>':"";
-          var st=doneSet[t.id]
-            ?('<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span style="color:var(--accent);font-size:12px;font-weight:600">✓ 今日已完成</span>'+phBtn+'<button type="button" class="sm parent-undo-btn">↩ 取消打卡</button></div>')
-            :'<button type="button" class="primary sm parent-checkin-btn">✅ 帮TA打卡</button>';
+          var maxP=(t.require_photo&&t.max_photos>1)?t.max_photos:1;
+          var curCnt=taskCntMap[t.id]||0;
+          var isDone=!!doneSet[t.id]||(curCnt>=maxP);
+          var st=isDone
+            ?('<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span style="color:var(--accent);font-size:12px;font-weight:600">✓ 今日已完成'+(maxP>1?' ('+curCnt+'/'+maxP+')':'')+'</span>'+phBtn+'<button type="button" class="sm parent-undo-btn">↩ 取消打卡</button></div>')
+            :('<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">'+(curCnt>0?'<span style="color:var(--accent);font-size:12px;font-weight:600">已打卡 '+curCnt+'/'+maxP+'</span>'+phBtn+'<button type="button" class="sm parent-undo-btn">↩ 撤回上次</button>':'')+'<button type="button" class="primary sm parent-checkin-btn">✅ 帮TA打卡</button></div>');
           row.innerHTML='<div class="task-meta">'+taskIconHtml(t)+'<strong>'+GBArt.esc(t.label)+'</strong><span style="color:var(--amber);font-weight:600">+'+t.pts+'</span>'+ropeBadgeHtml(t)+repeatBadgeHtml(t)+tag+'</div>'+st;
           var tpb=row.querySelector(".task-photo-btn");
           if(tpb&&pLog){
@@ -2129,6 +2147,7 @@
       var timerMode=(taskType==="rope_jump")?"none":$id("tTimerMode").value;
       var durSec=(taskType==="rope_jump")?$id("tDuration").value:(timerMode==="countdown"?Math.max(1,parseInt($id("tFocusMin").value,10)||15)*60:60);
       var reqPhoto=(taskType!=="rope_jump")&&$id("tRequirePhoto").checked;
+      var maxPhotos=reqPhoto?Math.max(1,Math.min(20,parseInt($id("tMaxPhotos").value,10)||1)):1;
       var repeatMode=$id("tRepeatMode").value;
       var repeatDays=repeatMode==="weekly"?getCheckedRepeatDays("tRepeatDays"):"";
       if(repeatMode==="weekly"&&!repeatDays){throw new Error("请至少选择一天循环星期");}
@@ -2147,6 +2166,7 @@
           target_count:$id("tTarget").value,
           timer_mode:timerMode,
           require_photo:reqPhoto,
+          max_photos:maxPhotos,
           repeat_mode:repeatMode,
           repeat_days:repeatDays,
           due_date:dueDate,
@@ -2158,6 +2178,8 @@
       $id("tTimerMode").value="none";
       $id("tFocusMinBox").style.display="none";
       $id("tRequirePhoto").checked=false;
+      $id("tMaxPhotos").value="1";
+      $id("tMaxPhotosBox").style.display="none";
       manualTimerTouched=false;
       manualPhotoTouched=false;
       setTaskIconPreview("t",$id("tEmoji").value||"✨","");
@@ -2184,6 +2206,8 @@
     $id("etFocusMin").value=Math.max(1,Math.round((t.duration_sec||900)/60));
     $id("etFocusMinBox").style.display=(tm==="countdown")?"block":"none";
     $id("etRequirePhoto").checked=!!t.require_photo;
+    $id("etMaxPhotos").value=String((t.max_photos&&t.max_photos>1)?t.max_photos:1);
+    $id("etMaxPhotosBox").style.display=(!isRope&&!!t.require_photo)?"block":"none";
     var rm=(t.repeat_mode==="once")?"once":"weekly";
     $id("etRepeatMode").value=rm;
     $id("etDueDate").value=t.due_date||today();
@@ -2204,6 +2228,7 @@
       var timerMode=(taskType==="rope_jump")?"none":$id("etTimerMode").value;
       var durSec=(taskType==="rope_jump")?$id("etDuration").value:(timerMode==="countdown"?Math.max(1,parseInt($id("etFocusMin").value,10)||15)*60:60);
       var reqPhoto=(taskType!=="rope_jump")&&$id("etRequirePhoto").checked;
+      var maxPhotos=reqPhoto?Math.max(1,Math.min(20,parseInt($id("etMaxPhotos").value,10)||1)):1;
       var repeatMode=$id("etRepeatMode").value;
       var repeatDays=repeatMode==="weekly"?getCheckedRepeatDays("etRepeatDays"):"";
       if(repeatMode==="weekly"&&!repeatDays){throw new Error("请至少选择一天循环星期");}
@@ -2222,6 +2247,7 @@
           target_count:$id("etTarget").value,
           timer_mode:timerMode,
           require_photo:reqPhoto,
+          max_photos:maxPhotos,
           repeat_mode:repeatMode,
           repeat_days:repeatDays,
           due_date:dueDate,

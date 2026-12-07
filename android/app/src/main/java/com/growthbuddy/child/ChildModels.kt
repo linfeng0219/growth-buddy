@@ -61,8 +61,11 @@ data class TaskItem(
     val durationSec: Int,
     val targetCount: Int,
     val timerMode: String = "none",
-    val requirePhoto: Boolean = false
-)
+    val requirePhoto: Boolean = false,
+    val maxPhotos: Int = 1
+) {
+    fun effectiveMaxCheckins(): Int = if (requirePhoto && maxPhotos > 1) maxPhotos else 1
+}
 
 data class SpeciesItem(
     val id: String,
@@ -87,7 +90,8 @@ data class CheckinLog(
     val hasPhoto: Boolean,
     val photoUrl: String,
     val checkinDate: String,
-    val aiReviewComment: String = ""
+    val aiReviewComment: String = "",
+    val createdAt: Long = 0L
 )
 
 data class PolaroidItem(
@@ -109,6 +113,7 @@ data class ChildState(
     val childCount: Int,
     val tasks: List<TaskItem>,
     val todayDoneIds: Set<String>,
+    val todayTaskCounts: Map<String, Int> = emptyMap(),
     val logs: List<CheckinLog>,
     val catalog: List<SpeciesItem>,
     val owned: Map<String, String>,
@@ -212,7 +217,8 @@ object GrowthMeta {
                     durationSec = t.optInt("duration_sec", 60),
                     targetCount = t.optInt("target_count", 60),
                     timerMode = t.optString("timer_mode", "none"),
-                    requirePhoto = t.optBoolean("require_photo", false)
+                    requirePhoto = t.optBoolean("require_photo", false),
+                    maxPhotos = t.optInt("max_photos", 1).coerceIn(1, 20)
                 )
             )
         }
@@ -222,6 +228,17 @@ object GrowthMeta {
         val dArr = obj.optJSONArray("today_done_ids") ?: JSONArray()
         for (i in 0 until dArr.length()) doneSet.add(dArr.getString(i))
 
+        val countMap = mutableMapOf<String, Int>()
+        val tcObj = obj.optJSONObject("today_task_counts")
+        if (tcObj != null) {
+            val keys = tcObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                countMap[k] = tcObj.optInt(k, 0).coerceAtLeast(0)
+            }
+        }
+
+        val logCountByTask = mutableMapOf<String, Int>()
         val logs = mutableListOf<CheckinLog>()
         val lArr = obj.optJSONArray("logs") ?: JSONArray()
         for (i in 0 until lArr.length()) {
@@ -229,7 +246,7 @@ object GrowthMeta {
             val tid = l.optString("task_id", "")
             val cDate = l.optString("checkin_date", "")
             if (todayStr.isNotEmpty() && cDate == todayStr && tid.isNotEmpty()) {
-                doneSet.add(tid)
+                logCountByTask[tid] = (logCountByTask[tid] ?: 0) + 1
             }
             logs.add(
                 CheckinLog(
@@ -242,9 +259,18 @@ object GrowthMeta {
                     hasPhoto = l.optBoolean("has_photo", false),
                     photoUrl = l.optString("photo_url", ""),
                     checkinDate = cDate,
-                    aiReviewComment = l.optJSONObject("ai_review")?.optString("comment", "") ?: ""
+                    aiReviewComment = l.optJSONObject("ai_review")?.optString("comment", "") ?: "",
+                    createdAt = l.optLong("created_at", 0L)
                 )
             )
+        }
+        for ((tid, cnt) in logCountByTask) {
+            countMap[tid] = maxOf(countMap[tid] ?: 0, cnt)
+        }
+        for (t in tasks) {
+            if ((countMap[t.id] ?: 0) >= t.effectiveMaxCheckins()) {
+                doneSet.add(t.id)
+            }
         }
 
         val catalog = mutableListOf<SpeciesItem>()
@@ -371,6 +397,7 @@ object GrowthMeta {
             childCount = obj.optInt("child_count", 1),
             tasks = tasks,
             todayDoneIds = doneSet,
+            todayTaskCounts = countMap,
             logs = logs,
             catalog = catalog,
             owned = owned,
