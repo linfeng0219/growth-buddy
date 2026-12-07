@@ -3361,6 +3361,13 @@ type UpdateParentInput struct {
 	HealthRole      *string
 }
 
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 func (s *Store) AddParent(familyID, operatorParentID, username, displayName, password string, avatarIdx int, canManageTasksIn, canManageFamilyIn *bool, healthRole string) (*ParentDTO, error) {
 	cleanUser := strings.ToLower(strings.TrimSpace(username))
 	if len([]rune(cleanUser)) < 3 {
