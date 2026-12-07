@@ -1168,12 +1168,21 @@
       <input type="text" id="paName" maxlength="16" placeholder="输入自定义称呼" style="display:none;margin-top:6px">
     </div>
     <div class="field"><label>家长登录账号（至少3位）</label><input type="text" id="paUser" maxlength="32" placeholder="例如：baba01"></div>
-    <div class="field">
-      <label>家长账号权限</label>
-      <select id="paHealthRole">
-        <option value="editor">👑 可编辑修改（全员健康 + 家庭任务设置）</option>
-        <option value="viewer">👁️ 仅查看（可查全员数据，健康模块仅记录本人）</option>
-      </select>
+    <div id="paPermBox" class="scope-box" style="margin-bottom:10px">
+      <div style="font-size:12.5px;font-weight:700;color:var(--ink);margin-bottom:6px">🔐 家长权限配置（仅创建家庭的初始家长可调）</div>
+      <div class="field" style="margin-bottom:8px">
+        <label>快捷权限预设</label>
+        <select id="paHealthRole">
+          <option value="editor">👑 可编辑修改（启用「任务」「家庭」及全员健康管理）</option>
+          <option value="viewer">👁️ 仅查看（关闭「任务」「家庭」，健康仅可记录本人）</option>
+        </select>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:5px">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" id="paCanTasks" checked> 📋 启用「任务」标签（发布/编辑任务、题库与挑战）</label>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" id="paCanFamily" checked> 🏡 启用「家庭」标签（管理孩子账号、课表与宠物）</label>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" id="paHealthEditor" checked> ❤️ 允许编辑修改全员「健康记录」（不勾则仅记本人）</label>
+      </div>
+      <div id="paPermNote" style="font-size:11.5px;color:var(--muted);margin-top:6px"></div>
     </div>
     <div class="field"><label>重置登录密码（至少4位；不修改请留空）</label><input type="password" id="paPass" placeholder="留空表示不修改密码"></div>
     <div style="display:flex;gap:8px;margin-top:12px">
@@ -1377,12 +1386,19 @@
       </div>
       <div class="field"><label>密码</label><input type="password" id="coPass" placeholder="至少4位"></div>
     </div>
-    <div class="field">
-      <label>账号权限角色</label>
-      <select id="coHealthRole">
-        <option value="editor" selected>👑 可编辑修改（全员健康 + 家庭管理）</option>
-        <option value="viewer">👁️ 仅查看（查看全员记录，健康仅记本人）</option>
-      </select>
+    <div class="scope-box" style="margin-bottom:10px">
+      <div class="field" style="margin-bottom:8px">
+        <label>权限模式（由创建家庭的初始家长配置）</label>
+        <select id="coHealthRole">
+          <option value="editor" selected>👑 可编辑修改（启用「任务」「家庭」及全员健康管理）</option>
+          <option value="viewer">👁️ 仅查看（关闭「任务」「家庭」，健康仅可记录本人）</option>
+        </select>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:5px">
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" id="coCanTasks" checked> 📋 启用「任务」标签（发布/编辑任务、题库与挑战）</label>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" id="coCanFamily" checked> 🏡 启用「家庭」标签（管理孩子账号、课表与宠物）</label>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;cursor:pointer;margin:0"><input type="checkbox" id="coHealthEditor" checked> ❤️ 允许编辑修改全员「健康记录」（不勾则仅记本人）</label>
+      </div>
     </div>
     <div class="field">
       <label>选择头像</label>
@@ -1814,13 +1830,33 @@
     return c?c.name:"已删除";
   }
 
+  function parentTabEnabled(tab){
+    var p=data&&data.parent;
+    if(!p)return true;
+    if(tab==="tasks") return p.is_owner||(p.can_manage_tasks!==false);
+    if(tab==="family") return p.is_owner||(p.can_manage_family!==false);
+    return true;
+  }
   function renderAll(){
     if(!data)return;
-    var isViewer=(data.parent&&data.parent.health_role==="viewer");
-    $id("parentAvatarSlot").innerHTML=GBArt.avatarHtml(data.parent.avatar_idx,data.parent.avatar_url,28);
-    $id("parentGreeting").textContent=data.parent.display_name+(isViewer?" · 家长(只读)":" · 家长");
-    ["btnOpenAddChildModal","btnOpenAddParentModal","btnOpenAddSpeciesModal","btnCreateTask","btnCreateChallenge","btnAiExtractHw"].forEach(function(bid){
-      var el=$id(bid);if(el&&isViewer){el.disabled=true;el.title="只读查看账号不可修改家庭设置";}
+    var p=data.parent||{};
+    var isOwner=!!p.is_owner;
+    var canTasks=parentTabEnabled("tasks");
+    var canFamily=parentTabEnabled("family");
+    var isViewer=(p.health_role==="viewer");
+    $id("parentAvatarSlot").innerHTML=GBArt.avatarHtml(p.avatar_idx,p.avatar_url,28);
+    var roleLbl=isOwner?" · 初始家长":((!canTasks&&!canFamily&&isViewer)?" · 只读家长":" · 家长");
+    $id("parentGreeting").textContent=(p.display_name||"家长")+roleLbl;
+
+    var tasksBtn=document.querySelector('#parentTopTabs button[data-tab="tasks"]');
+    var familyBtn=document.querySelector('#parentTopTabs button[data-tab="family"]');
+    if(tasksBtn) tasksBtn.style.display=canTasks?"":"none";
+    if(familyBtn) familyBtn.style.display=canFamily?"":"none";
+    if(!parentTabEnabled(activeMainTab)) switchMainTab("overview");
+
+    if($id("btnOpenAddParentModal")) $id("btnOpenAddParentModal").style.display=isOwner?"":"none";
+    ["btnOpenAddChildModal","btnOpenAddSpeciesModal"].forEach(function(bid){
+      var el=$id(bid);if(el) el.style.display=canFamily?"":"none";
     });
 
     renderOverview();
@@ -1957,6 +1993,7 @@
     if(tg==="mailbox") tg="chat";
     if(tg==="studio") tg="family";
     if(mainTabOrder.indexOf(tg)<0) tg="overview";
+    if(!parentTabEnabled(tg)) tg="overview";
     var prevTab=activeMainTab;
     activeMainTab=tg;
     var activeBtn=null;
@@ -2995,15 +3032,42 @@
       b.addEventListener("click",function(){newParentAv=i;buildNewParentAvatars();});box.appendChild(b);
     });
   }
+  function bindPermPresetPair(prefix){
+    var sel=$id(prefix+"HealthRole"), cT=$id(prefix+"CanTasks"), cF=$id(prefix+"CanFamily"), cH=$id(prefix+"HealthEditor");
+    if(!sel||!cT||!cF||!cH)return;
+    sel.addEventListener("change",function(){
+      var isEd=(sel.value!=="viewer");
+      cT.checked=isEd;cF.checked=isEd;cH.checked=isEd;
+    });
+    [cT,cF,cH].forEach(function(cb){
+      cb.addEventListener("change",function(){
+        sel.value=(cT.checked||cF.checked||cH.checked)?"editor":"viewer";
+      });
+    });
+  }
+  bindPermPresetPair("pa");
+  bindPermPresetPair("co");
+
   var editingParentAuthId=null;
   function openParentAuthModal(p){
     editingParentAuthId=p.id;
     $id("paTitle").textContent="编辑「"+(p.display_name||p.username)+"」的家长档案";
     setRolePicker("paNameSel","paName",p.display_name,"妈妈");
     $id("paUser").value=p.username||"";
-    $id("paHealthRole").value=(p.health_role==="viewer"?"viewer":"editor");
-    var amViewer=(data&&data.parent&&data.parent.health_role==="viewer");
-    $id("paHealthRole").disabled=!!amViewer;
+    var amOwner=!!(data&&data.parent&&data.parent.is_owner);
+    var targetIsOwner=!!p.is_owner;
+    var canTasks=targetIsOwner||(p.can_manage_tasks!==false);
+    var canFamily=targetIsOwner||(p.can_manage_family!==false);
+    var hEditor=targetIsOwner||(p.health_role!=="viewer");
+    $id("paCanTasks").checked=canTasks;
+    $id("paCanFamily").checked=canFamily;
+    $id("paHealthEditor").checked=hEditor;
+    $id("paHealthRole").value=(!canTasks&&!canFamily&&!hEditor)?"viewer":"editor";
+    var disablePerm=(!amOwner||targetIsOwner);
+    ["paHealthRole","paCanTasks","paCanFamily","paHealthEditor"].forEach(function(id){$id(id).disabled=disablePerm;});
+    $id("paPermNote").textContent=targetIsOwner
+      ?"👑 此账号为创建家庭的初始家长，默认拥有全部标签与全员健康编辑权。"
+      :(amOwner?"可按需开关该家长的「任务」「家庭」标签使能与健康编辑权。":"仅创建家庭的初始家长可调整成员权限使能。");
     $id("paPass").value="";
     $id("paMsg").textContent="";
     $id("parentAuthModal").classList.add("show");
@@ -3016,7 +3080,11 @@
         displayName:readRolePicker("paNameSel","paName"),
         username:$id("paUser").value.trim()
       };
-      if(!$id("paHealthRole").disabled) payload.health_role=$id("paHealthRole").value||"editor";
+      if(!$id("paHealthRole").disabled){
+        payload.can_manage_tasks=$id("paCanTasks").checked;
+        payload.can_manage_family=$id("paCanFamily").checked;
+        payload.health_role=$id("paHealthEditor").checked?"editor":"viewer";
+      }
       var pw=$id("paPass").value;
       if(pw!=="") payload.password=pw;
       await api("/api/parent/parents/"+editingParentAuthId,{method:"PATCH",body:JSON.stringify(payload)});
@@ -3148,26 +3216,34 @@
     var pm=$id("parentManageList");pm.innerHTML="";
     parentsList.forEach(function(p){
       var isSelf=(data.parent&&p.id===data.parent.id);
-      var isViewerRole=(p.health_role==="viewer");
-      var roleTag=isViewerRole
-        ?'<span class="tag-sel" style="background:#eef2f7;color:#47596b">👁️ 仅查看(本人可记)</span>'
-        :'<span class="tag-sel" style="background:#e8f5ee;color:#2f6b4f">👑 可编辑修改</span>';
+      var amOwner=!!(data.parent&&data.parent.is_owner);
+      var targetOwner=!!p.is_owner;
+      var cTasks=targetOwner||(p.can_manage_tasks!==false);
+      var cFamily=targetOwner||(p.can_manage_family!==false);
+      var hEdit=targetOwner||(p.health_role!=="viewer");
+      var roleTag=targetOwner
+        ?'<span class="tag-sel" style="background:#fef3d6;color:#9c5e08">👑 初始家长</span>'
+        :((!cTasks&&!cFamily&&!hEdit)
+          ?'<span class="tag-sel" style="background:#eef2f7;color:#47596b">👁️ 只读家长(本人可记健康)</span>'
+          :'<span class="tag-sel" style="background:#e8f5ee;color:#2f6b4f">✅ 协管家长</span>');
       var selfTag=(isSelf?'<span class="tag-all">当前登录</span>':"")+" "+roleTag;
-      var tags=['账号 @'+GBArt.esc(p.username)];
+      var tags=['账号 @'+GBArt.esc(p.username),
+        '📋 任务:'+(cTasks?'已启用':'已关闭'),
+        '🏡 家庭:'+(cFamily?'已启用':'已关闭'),
+        '❤️ 健康:'+(hEdit?'全员可编辑':'仅记本人')];
       if(p.created_at){
         var dt=new Date(p.created_at);
         tags.push("加入于 "+dt.getFullYear()+"-"+String(dt.getMonth()+1).padStart(2,"0")+"-"+String(dt.getDate()).padStart(2,"0"));
       }
-      var amEditor=(!data.parent||data.parent.health_role!=="viewer");
-      var canEditPar=(amEditor||isSelf);
+      var canEditPar=(amOwner||isSelf);
       var row=createPersonCard({
         avatarHtml:GBArt.avatarHtml(p.avatar_idx,p.avatar_url,40),
         name:p.display_name||p.username,
         badge:selfTag,
         tags:tags,
         actionsHtml:'<button type="button" class="sm set-p-avatar">设头像</button>'
-          +(canEditPar?'<button type="button" class="sm set-p-auth">'+(amEditor?"权限/改密":"改称呼/密")+'</button>':"")
-          +((!isSelf&&amEditor)?'<button type="button" class="sm danger del-par">移除</button>':"")
+          +(canEditPar?'<button type="button" class="sm set-p-auth">'+(amOwner?"权限/改密":"改称呼/密")+'</button>':"")
+          +((!targetOwner&&amOwner)?'<button type="button" class="sm danger del-par">移除</button>':"")
       });
       row.querySelector(".set-p-avatar").addEventListener("click",function(){openAvatarModal({kind:"parent",parent:p});});
       var authBtn=row.querySelector(".set-p-auth");
@@ -3217,10 +3293,18 @@
   $id("btnCloseAddParentModal2").addEventListener("click",function(){$id("addParentModal").classList.remove("show");});
   $id("btnAddParent").addEventListener("click",async function(){
     try{
-      await api("/api/parent/parents",{method:"POST",body:JSON.stringify({username:$id("coUser").value.trim(),displayName:readRolePicker("coNameSel","coName"),password:$id("coPass").value,avatar_idx:newParentAv,health_role:$id("coHealthRole").value||"editor"})});
+      await api("/api/parent/parents",{method:"POST",body:JSON.stringify({
+        username:$id("coUser").value.trim(),
+        displayName:readRolePicker("coNameSel","coName"),
+        password:$id("coPass").value,
+        avatar_idx:newParentAv,
+        can_manage_tasks:$id("coCanTasks").checked,
+        can_manage_family:$id("coCanFamily").checked,
+        health_role:$id("coHealthEditor").checked?"editor":"viewer"
+      })});
       $id("coUser").value="";$id("coName").value="";$id("coPass").value="";
       $id("coNameSel").value="爸爸";$id("coName").style.display="none";
-      $id("coHealthRole").value="editor";
+      $id("coHealthRole").value="editor";$id("coCanTasks").checked=true;$id("coCanFamily").checked=true;$id("coHealthEditor").checked=true;
       $id("addParentModal").classList.remove("show");
       showToast("👨‍👩‍👧 家长档案已添加！");
       await loadOverview();

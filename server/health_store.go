@@ -24,25 +24,49 @@ func NormalizeParentHealthRole(raw string) string {
 	}
 }
 
-func (s *Store) getParentHealthRoleLocked(tx *Tx, familyID, parentID string) string {
-	role := "editor"
+type ParentPermissions struct {
+	IsOwner         bool
+	CanManageTasks  bool
+	CanManageFamily bool
+	HealthRole      string
+}
+
+func (s *Store) getParentPermissionsLocked(tx *Tx, familyID, parentID string) ParentPermissions {
+	perms := ParentPermissions{CanManageTasks: true, CanManageFamily: true, HealthRole: "editor"}
 	_ = tx.QueryRow(
-		"SELECT COALESCE(health_role, 'editor') FROM parents WHERE id = ? AND family_id = ?",
+		"SELECT COALESCE(is_owner, 0), COALESCE(can_manage_tasks, 1), COALESCE(can_manage_family, 1), COALESCE(health_role, 'editor') FROM parents WHERE id = ? AND family_id = ?",
 		func(r SQLiteRow) error {
-			role = NormalizeParentHealthRole(r.String(0))
+			isOwner := r.Int(0) != 0
+			perms = ParentPermissions{
+				IsOwner:         isOwner,
+				CanManageTasks:  isOwner || r.Int(1) != 0,
+				CanManageFamily: isOwner || r.Int(2) != 0,
+				HealthRole:      NormalizeParentHealthRole(r.String(3)),
+			}
+			if isOwner {
+				perms.HealthRole = "editor"
+			}
 			return nil
 		}, parentID, familyID,
 	)
-	return role
+	return perms
+}
+
+func (s *Store) GetParentPermissions(familyID, parentID string) ParentPermissions {
+	perms := ParentPermissions{CanManageTasks: true, CanManageFamily: true, HealthRole: "editor"}
+	_ = s.db.WithLock(func(tx *Tx) error {
+		perms = s.getParentPermissionsLocked(tx, familyID, parentID)
+		return nil
+	})
+	return perms
+}
+
+func (s *Store) getParentHealthRoleLocked(tx *Tx, familyID, parentID string) string {
+	return s.getParentPermissionsLocked(tx, familyID, parentID).HealthRole
 }
 
 func (s *Store) GetParentHealthRole(familyID, parentID string) string {
-	role := "editor"
-	_ = s.db.WithLock(func(tx *Tx) error {
-		role = s.getParentHealthRoleLocked(tx, familyID, parentID)
-		return nil
-	})
-	return role
+	return s.GetParentPermissions(familyID, parentID).HealthRole
 }
 
 func isValidHealthMetric(m string) bool {

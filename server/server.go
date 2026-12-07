@@ -2197,8 +2197,8 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
 	m := r.Method
 
-	if isViewerRestrictedParentMutation(m, p) && a.store.GetParentHealthRole(fid, auth.ParentID) != "editor" {
-		writeJSON(w, 403, map[string]string{"error": "当前为「只读查看」家长账号，仅支持查看全家记录、消息互动及录入本人健康信息"})
+	if msg := a.checkParentTabPermission(fid, auth.ParentID, m, p); msg != "" {
+		writeJSON(w, 403, map[string]string{"error": msg})
 		return
 	}
 
@@ -2404,7 +2404,19 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 		if hRole == "" {
 			hRole = mapStr(body, "healthRole")
 		}
-		created, err := a.store.AddParent(fid, mapStr(body, "username"), mapStr(body, "displayName"), mapStr(body, "password"), mapInt(body, "avatar_idx", 0), hRole)
+		canTasks := mapOptBool(body, "can_manage_tasks")
+		if canTasks == nil {
+			canTasks = mapOptBool(body, "canManageTasks")
+		}
+		canFamily := mapOptBool(body, "can_manage_family")
+		if canFamily == nil {
+			canFamily = mapOptBool(body, "canManageFamily")
+		}
+		created, err := a.store.AddParent(fid, auth.ParentID, mapStr(body, "username"), mapStr(body, "displayName"), mapStr(body, "password"), mapInt(body, "avatar_idx", 0), canTasks, canFamily, hRole)
+		if errors.Is(err, ErrForbidden) {
+			writeJSON(w, 403, map[string]string{"error": strings.TrimPrefix(err.Error(), "forbidden: ")})
+			return
+		}
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return
@@ -2438,13 +2450,23 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 				if hRole == nil {
 					hRole = mapOptStr(body, "healthRole")
 				}
+				canTasks := mapOptBool(body, "can_manage_tasks")
+				if canTasks == nil {
+					canTasks = mapOptBool(body, "canManageTasks")
+				}
+				canFamily := mapOptBool(body, "can_manage_family")
+				if canFamily == nil {
+					canFamily = mapOptBool(body, "canManageFamily")
+				}
 				updated, err := a.store.UpdateParent(fid, auth.ParentID, pid, UpdateParentInput{
-					Username:    mapOptStr(body, "username"),
-					DisplayName: disp,
-					Password:    mapOptStr(body, "password"),
-					AvatarIdx:   avIdx,
-					AvatarData:  avData,
-					HealthRole:  hRole,
+					Username:        mapOptStr(body, "username"),
+					DisplayName:     disp,
+					Password:        mapOptStr(body, "password"),
+					AvatarIdx:       avIdx,
+					AvatarData:      avData,
+					CanManageTasks:  canTasks,
+					CanManageFamily: canFamily,
+					HealthRole:      hRole,
 				})
 				if errors.Is(err, ErrForbidden) {
 					writeJSON(w, 403, map[string]string{"error": strings.TrimPrefix(err.Error(), "forbidden: ")})
@@ -3228,33 +3250,30 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 404, map[string]string{"error": "接口不存在"})
 }
 
-func isViewerRestrictedParentMutation(m, p string) bool {
-	if m != http.MethodPost && m != http.MethodPatch && m != http.MethodPut && m != http.MethodDelete {
-		return false
+func (a *AppServer) checkParentTabPermission(fid, parentID, m, p string) string {
+	isTasksEndpoint := strings.HasPrefix(p, "/api/parent/tasks") ||
+		p == "/api/parent/grant-egg" ||
+		p == "/api/parent/checkin" ||
+		p == "/api/parent/undo-checkin" ||
+		strings.HasPrefix(p, "/api/parent/challenges") ||
+		strings.HasPrefix(p, "/api/parent/custom-questions") ||
+		p == "/api/parent/ai/quiz-push" ||
+		strings.HasPrefix(p, "/api/parent/task-icons")
+
+	isFamilyMutation := (m == http.MethodPost || m == http.MethodPatch || m == http.MethodPut || m == http.MethodDelete) &&
+		(strings.HasPrefix(p, "/api/parent/children") || strings.HasPrefix(p, "/api/parent/species"))
+
+	if !isTasksEndpoint && !isFamilyMutation {
+		return ""
 	}
-	adminPrefixes := []string{
-		"/api/parent/children",
-		"/api/parent/tasks",
-		"/api/parent/grant-egg",
-		"/api/parent/checkin",
-		"/api/parent/undo-checkin",
-		"/api/parent/species",
-		"/api/parent/task-icons",
-		"/api/parent/custom-questions",
-		"/api/parent/ai/quiz-push",
+	perms := a.store.GetParentPermissions(fid, parentID)
+	if isTasksEndpoint && !perms.CanManageTasks {
+		return "当前账号未开启「📋 任务」标签权限，请联系创建家庭的初始家长设置使能"
 	}
-	for _, pre := range adminPrefixes {
-		if strings.HasPrefix(p, pre) {
-			return true
-		}
+	if isFamilyMutation && !perms.CanManageFamily {
+		return "当前账号未开启「🏡 家庭」标签权限，请联系创建家庭的初始家长设置使能"
 	}
-	if p == "/api/parent/parents" {
-		return true
-	}
-	if strings.HasPrefix(p, "/api/parent/challenges") && p != "/api/parent/challenges/suggest-badge" {
-		return true
-	}
-	return false
+	return ""
 }
 
 func writeStoreHealthErr(w http.ResponseWriter, err error) {
@@ -3541,7 +3560,9 @@ func (a *AppServer) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 		if hRole == "" {
 			hRole = mapStr(body, "healthRole")
 		}
-		created, err := a.store.AddParent(famID, mapStr(body, "username"), mapStr(body, "displayName"), mapStr(body, "password"), mapInt(body, "avatar_idx", 0), hRole)
+		canTasks := mapOptBool(body, "can_manage_tasks")
+		canFamily := mapOptBool(body, "can_manage_family")
+		created, err := a.store.AddParent(famID, "", mapStr(body, "username"), mapStr(body, "displayName"), mapStr(body, "password"), mapInt(body, "avatar_idx", 0), canTasks, canFamily, hRole)
 		if err != nil {
 			writeJSON(w, 400, map[string]string{"error": err.Error()})
 			return

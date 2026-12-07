@@ -184,6 +184,9 @@ func (s *Store) initSchema() error {
 			password_hash TEXT NOT NULL,
 			password_plain TEXT NOT NULL DEFAULT '',
 			health_role TEXT NOT NULL DEFAULT 'editor',
+			is_owner INTEGER NOT NULL DEFAULT 0,
+			can_manage_tasks INTEGER NOT NULL DEFAULT 1,
+			can_manage_family INTEGER NOT NULL DEFAULT 1,
 			created_at INTEGER NOT NULL
 		);
 
@@ -552,6 +555,9 @@ func (s *Store) initSchema() error {
 		{"parents", "friend_code", "friend_code TEXT NOT NULL DEFAULT ''"},
 		{"parents", "last_seen_at", "last_seen_at INTEGER NOT NULL DEFAULT 0"},
 		{"parents", "health_role", "health_role TEXT NOT NULL DEFAULT 'editor'"},
+		{"parents", "is_owner", "is_owner INTEGER NOT NULL DEFAULT 0"},
+		{"parents", "can_manage_tasks", "can_manage_tasks INTEGER NOT NULL DEFAULT 1"},
+		{"parents", "can_manage_family", "can_manage_family INTEGER NOT NULL DEFAULT 1"},
 		{"children", "username", "username TEXT NOT NULL DEFAULT ''"},
 		{"children", "password_hash", "password_hash TEXT NOT NULL DEFAULT ''"},
 		{"children", "password_plain", "password_plain TEXT NOT NULL DEFAULT ''"},
@@ -640,6 +646,21 @@ func (s *Store) initSchema() error {
 		})
 		for _, fid := range famIDs {
 			_ = s.syncFamilyGroupLocked(tx, fid)
+			var ownerCnt int
+			_ = tx.QueryRow("SELECT COUNT(*) FROM parents WHERE family_id = ? AND is_owner = 1", func(r SQLiteRow) error {
+				ownerCnt = r.Int(0)
+				return nil
+			}, fid)
+			if ownerCnt == 0 {
+				var firstPID string
+				_ = tx.QueryRow("SELECT id FROM parents WHERE family_id = ? ORDER BY created_at ASC LIMIT 1", func(r SQLiteRow) error {
+					firstPID = r.String(0)
+					return nil
+				}, fid)
+				if firstPID != "" {
+					_, _ = tx.Exec("UPDATE parents SET is_owner = 1, can_manage_tasks = 1, can_manage_family = 1, health_role = 'editor' WHERE id = ?", firstPID)
+				}
+			}
 		}
 		if err := s.migrateChildPetsLocked(tx); err != nil {
 			return err
@@ -1076,14 +1097,17 @@ type FamilyDTO struct {
 }
 
 type ParentDTO struct {
-	ID          string `json:"id"`
-	FamilyID    string `json:"family_id,omitempty"`
-	Username    string `json:"username"`
-	DisplayName string `json:"display_name"`
-	AvatarIdx   int    `json:"avatar_idx"`
-	AvatarURL   string `json:"avatar_url"`
-	HealthRole  string `json:"health_role"`
-	CreatedAt   int64  `json:"created_at,omitempty"`
+	ID              string `json:"id"`
+	FamilyID        string `json:"family_id,omitempty"`
+	Username        string `json:"username"`
+	DisplayName     string `json:"display_name"`
+	AvatarIdx       int    `json:"avatar_idx"`
+	AvatarURL       string `json:"avatar_url"`
+	IsOwner         bool   `json:"is_owner"`
+	CanManageTasks  bool   `json:"can_manage_tasks"`
+	CanManageFamily bool   `json:"can_manage_family"`
+	HealthRole      string `json:"health_role"`
+	CreatedAt       int64  `json:"created_at,omitempty"`
 }
 
 type AdminDTO struct {
@@ -1307,7 +1331,7 @@ func (s *Store) RegisterFamily(in RegisterFamilyInput) (*RegisterFamilyResult, e
 			return err
 		}
 		if _, err := tx.Exec(
-			"INSERT INTO parents (id, family_id, username, display_name, password_hash, password_plain, health_role, friend_code, created_at) VALUES (?, ?, ?, ?, ?, ?, 'editor', ?, ?)",
+			"INSERT INTO parents (id, family_id, username, display_name, password_hash, password_plain, health_role, is_owner, can_manage_tasks, can_manage_family, friend_code, created_at) VALUES (?, ?, ?, ?, ?, ?, 'editor', 1, 1, 1, ?, ?)",
 			parentID, familyID, cleanUser, displayName, HashPassword(in.Password), in.Password, s.uniqueFriendCodeLocked(tx), now,
 		); err != nil {
 			return err
@@ -1342,7 +1366,7 @@ func (s *Store) RegisterFamily(in RegisterFamilyInput) (*RegisterFamilyResult, e
 
 		result = &RegisterFamilyResult{
 			Family:       FamilyDTO{ID: familyID, Name: fName, FamilyCode: familyCode},
-			Parent:       ParentDTO{ID: parentID, Username: cleanUser, DisplayName: displayName, FamilyID: familyID, HealthRole: "editor"},
+			Parent:       ParentDTO{ID: parentID, Username: cleanUser, DisplayName: displayName, FamilyID: familyID, IsOwner: true, CanManageTasks: true, CanManageFamily: true, HealthRole: "editor"},
 			FirstChildID: childID,
 		}
 		return nil
@@ -1393,16 +1417,23 @@ func (s *Store) VerifyParentLogin(username, password string) (*ParentDTO, *Famil
 	var fam FamilyDTO
 	var hash string
 	err := s.db.WithLock(func(tx *Tx) error {
-		if err := tx.QueryRow("SELECT id, family_id, username, display_name, password_hash, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, COALESCE(health_role, 'editor') FROM parents WHERE username = ?", func(r SQLiteRow) error {
+		if err := tx.QueryRow("SELECT id, family_id, username, display_name, password_hash, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, COALESCE(health_role, 'editor'), COALESCE(is_owner, 0), COALESCE(can_manage_tasks, 1), COALESCE(can_manage_family, 1) FROM parents WHERE username = ?", func(r SQLiteRow) error {
 			pid := r.String(0)
+			isOwner := r.Int(9) != 0
 			p = ParentDTO{
-				ID:          pid,
-				FamilyID:    r.String(1),
-				Username:    r.String(2),
-				DisplayName: r.String(3),
-				AvatarIdx:   clampAvatarIdx(r.Int(5)),
-				AvatarURL:   avatarURL("parent", pid, r.Int(6) != 0, r.Int64(7)),
-				HealthRole:  NormalizeParentHealthRole(r.String(8)),
+				ID:              pid,
+				FamilyID:        r.String(1),
+				Username:        r.String(2),
+				DisplayName:     r.String(3),
+				AvatarIdx:       clampAvatarIdx(r.Int(5)),
+				AvatarURL:       avatarURL("parent", pid, r.Int(6) != 0, r.Int64(7)),
+				IsOwner:         isOwner,
+				CanManageTasks:  isOwner || r.Int(10) != 0,
+				CanManageFamily: isOwner || r.Int(11) != 0,
+				HealthRole:      NormalizeParentHealthRole(r.String(8)),
+			}
+			if isOwner {
+				p.HealthRole = "editor"
 			}
 			hash = r.String(4)
 			return nil
@@ -3091,31 +3122,46 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 			return err
 		}
 		var parent ParentDTO
-		_ = tx.QueryRow("SELECT id, username, display_name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, COALESCE(health_role, 'editor') FROM parents WHERE id = ?", func(r SQLiteRow) error {
+		_ = tx.QueryRow("SELECT id, username, display_name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, COALESCE(health_role, 'editor'), COALESCE(is_owner, 0), COALESCE(can_manage_tasks, 1), COALESCE(can_manage_family, 1) FROM parents WHERE id = ?", func(r SQLiteRow) error {
 			pid := r.String(0)
+			isOwner := r.Int(7) != 0
 			parent = ParentDTO{
-				ID:          pid,
-				Username:    r.String(1),
-				DisplayName: r.String(2),
-				AvatarIdx:   clampAvatarIdx(r.Int(3)),
-				AvatarURL:   avatarURL("parent", pid, r.Int(4) != 0, r.Int64(5)),
-				HealthRole:  NormalizeParentHealthRole(r.String(6)),
+				ID:              pid,
+				Username:        r.String(1),
+				DisplayName:     r.String(2),
+				AvatarIdx:       clampAvatarIdx(r.Int(3)),
+				AvatarURL:       avatarURL("parent", pid, r.Int(4) != 0, r.Int64(5)),
+				IsOwner:         isOwner,
+				CanManageTasks:  isOwner || r.Int(8) != 0,
+				CanManageFamily: isOwner || r.Int(9) != 0,
+				HealthRole:      NormalizeParentHealthRole(r.String(6)),
+			}
+			if isOwner {
+				parent.HealthRole = "editor"
 			}
 			return nil
 		}, parentID)
 
 		parents := make([]ParentDTO, 0)
-		_ = tx.Query("SELECT id, username, display_name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, COALESCE(health_role, 'editor'), created_at FROM parents WHERE family_id = ? ORDER BY created_at ASC", func(r SQLiteRow) error {
+		_ = tx.Query("SELECT id, username, display_name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, COALESCE(health_role, 'editor'), COALESCE(is_owner, 0), COALESCE(can_manage_tasks, 1), COALESCE(can_manage_family, 1), created_at FROM parents WHERE family_id = ? ORDER BY created_at ASC", func(r SQLiteRow) error {
 			pid := r.String(0)
-			parents = append(parents, ParentDTO{
-				ID:          pid,
-				Username:    r.String(1),
-				DisplayName: r.String(2),
-				AvatarIdx:   clampAvatarIdx(r.Int(3)),
-				AvatarURL:   avatarURL("parent", pid, r.Int(4) != 0, r.Int64(5)),
-				HealthRole:  NormalizeParentHealthRole(r.String(6)),
-				CreatedAt:   r.Int64(7),
-			})
+			isOwner := r.Int(7) != 0
+			dto := ParentDTO{
+				ID:              pid,
+				Username:        r.String(1),
+				DisplayName:     r.String(2),
+				AvatarIdx:       clampAvatarIdx(r.Int(3)),
+				AvatarURL:       avatarURL("parent", pid, r.Int(4) != 0, r.Int64(5)),
+				IsOwner:         isOwner,
+				CanManageTasks:  isOwner || r.Int(8) != 0,
+				CanManageFamily: isOwner || r.Int(9) != 0,
+				HealthRole:      NormalizeParentHealthRole(r.String(6)),
+				CreatedAt:       r.Int64(10),
+			}
+			if isOwner {
+				dto.HealthRole = "editor"
+			}
+			parents = append(parents, dto)
 			return nil
 		}, familyID)
 
@@ -3305,15 +3351,17 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 }
 
 type UpdateParentInput struct {
-	Username    *string
-	DisplayName *string
-	Password    *string
-	AvatarIdx   *int
-	AvatarData  *string
-	HealthRole  *string
+	Username        *string
+	DisplayName     *string
+	Password        *string
+	AvatarIdx       *int
+	AvatarData      *string
+	CanManageTasks  *bool
+	CanManageFamily *bool
+	HealthRole      *string
 }
 
-func (s *Store) AddParent(familyID, username, displayName, password string, avatarIdx int, healthRole string) (*ParentDTO, error) {
+func (s *Store) AddParent(familyID, operatorParentID, username, displayName, password string, avatarIdx int, canManageTasksIn, canManageFamilyIn *bool, healthRole string) (*ParentDTO, error) {
 	cleanUser := strings.ToLower(strings.TrimSpace(username))
 	if len([]rune(cleanUser)) < 3 {
 		return nil, errors.New("账号至少 3 个字符")
@@ -3328,8 +3376,21 @@ func (s *Store) AddParent(familyID, username, displayName, password string, avat
 	disp = truncateRunes(disp, 16)
 	avIdx := clampAvatarIdx(avatarIdx)
 	role := NormalizeParentHealthRole(healthRole)
+	canTasks := role != "viewer"
+	canFamily := role != "viewer"
+	if canManageTasksIn != nil {
+		canTasks = *canManageTasksIn
+	}
+	if canManageFamilyIn != nil {
+		canFamily = *canManageFamilyIn
+	}
 	var out *ParentDTO
 	err := s.db.WithTx(func(tx *Tx) error {
+		if operatorParentID != "" {
+			if !s.getParentPermissionsLocked(tx, familyID, operatorParentID).IsOwner {
+				return fmt.Errorf("%w: 仅创建家庭的初始家长可添加家人账号与配置权限", ErrForbidden)
+			}
+		}
 		var dup string
 		if e := tx.QueryRow("SELECT id FROM parents WHERE username = ?", func(r SQLiteRow) error {
 			dup = r.String(0)
@@ -3340,12 +3401,15 @@ func (s *Store) AddParent(familyID, username, displayName, password string, avat
 		id := GenID("par_")
 		ts := nowMs()
 		if _, err := tx.Exec(
-			"INSERT INTO parents (id, family_id, username, display_name, password_hash, password_plain, avatar_idx, health_role, friend_code, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			id, familyID, cleanUser, disp, HashPassword(password), password, avIdx, role, s.uniqueFriendCodeLocked(tx), ts,
+			"INSERT INTO parents (id, family_id, username, display_name, password_hash, password_plain, avatar_idx, health_role, is_owner, can_manage_tasks, can_manage_family, friend_code, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
+			id, familyID, cleanUser, disp, HashPassword(password), password, avIdx, role, boolToInt(canTasks), boolToInt(canFamily), s.uniqueFriendCodeLocked(tx), ts,
 		); err != nil {
 			return err
 		}
-		out = &ParentDTO{ID: id, Username: cleanUser, DisplayName: disp, AvatarIdx: avIdx, HealthRole: role, CreatedAt: ts}
+		out = &ParentDTO{
+			ID: id, Username: cleanUser, DisplayName: disp, AvatarIdx: avIdx,
+			IsOwner: false, CanManageTasks: canTasks, CanManageFamily: canFamily, HealthRole: role, CreatedAt: ts,
+		}
 		return nil
 	})
 	return out, err
@@ -3364,15 +3428,16 @@ func (s *Store) UpdateParent(familyID, operatorParentID, parentID string, in Upd
 	}
 	var out *ParentDTO
 	err := s.db.WithTx(func(tx *Tx) error {
-		opRole := s.getParentHealthRoleLocked(tx, familyID, operatorParentID)
-		if opRole != "editor" && parentID != operatorParentID {
-			return fmt.Errorf("%w: 仅可编辑权限家长可修改其他家庭家长档案", ErrForbidden)
+		opPerms := s.getParentPermissionsLocked(tx, familyID, operatorParentID)
+		if !opPerms.IsOwner && parentID != operatorParentID {
+			return fmt.Errorf("%w: 仅创建家庭的初始家长可修改其他家庭家长档案与权限", ErrForbidden)
 		}
 		var curUser, curDisp, curHash, curPlain, curData, curRole string
 		var curIdx int
+		var curIsOwner, curCanTasks, curCanFamily bool
 		var updatedAt, createdAt int64
 		if err := tx.QueryRow(
-			"SELECT username, display_name, password_hash, password_plain, avatar_idx, avatar_data, avatar_updated_at, COALESCE(health_role, 'editor'), created_at FROM parents WHERE id = ? AND family_id = ?",
+			"SELECT username, display_name, password_hash, password_plain, avatar_idx, avatar_data, avatar_updated_at, COALESCE(health_role, 'editor'), COALESCE(is_owner, 0), COALESCE(can_manage_tasks, 1), COALESCE(can_manage_family, 1), created_at FROM parents WHERE id = ? AND family_id = ?",
 			func(r SQLiteRow) error {
 				curUser = r.String(0)
 				curDisp = r.String(1)
@@ -3382,31 +3447,34 @@ func (s *Store) UpdateParent(familyID, operatorParentID, parentID string, in Upd
 				curData = r.String(5)
 				updatedAt = r.Int64(6)
 				curRole = NormalizeParentHealthRole(r.String(7))
-				createdAt = r.Int64(8)
+				curIsOwner = r.Int(8) != 0
+				curCanTasks = curIsOwner || r.Int(9) != 0
+				curCanFamily = curIsOwner || r.Int(10) != 0
+				createdAt = r.Int64(11)
 				return nil
 			}, parentID, familyID,
 		); err != nil {
 			return ErrNotFound
 		}
+		wantsPermChange := (in.HealthRole != nil && NormalizeParentHealthRole(*in.HealthRole) != curRole) ||
+			(in.CanManageTasks != nil && *in.CanManageTasks != curCanTasks) ||
+			(in.CanManageFamily != nil && *in.CanManageFamily != curCanFamily)
+		if wantsPermChange {
+			if !opPerms.IsOwner {
+				return fmt.Errorf("%w: 仅创建家庭的初始家长可调整「任务/家庭」使能与健康权限", ErrForbidden)
+			}
+			if curIsOwner {
+				return errors.New("创建家庭的初始家长须保留全部「任务」「家庭」与「健康」管理权限")
+			}
+		}
 		if in.HealthRole != nil {
-			nextRole := NormalizeParentHealthRole(*in.HealthRole)
-			if opRole != "editor" && nextRole != curRole {
-				return fmt.Errorf("%w: 当前为只读查看家长，不能自行修改权限等级", ErrForbidden)
-			}
-			if curRole == "editor" && nextRole != "editor" {
-				var otherEditors int
-				_ = tx.QueryRow(
-					"SELECT COUNT(*) FROM parents WHERE family_id = ? AND id != ? AND COALESCE(health_role, 'editor') = 'editor'",
-					func(r SQLiteRow) error {
-						otherEditors = r.Int(0)
-						return nil
-					}, familyID, parentID,
-				)
-				if otherEditors < 1 {
-					return errors.New("家庭至少需要保留 1 位「可编辑修改」的家长账号")
-				}
-			}
-			curRole = nextRole
+			curRole = NormalizeParentHealthRole(*in.HealthRole)
+		}
+		if in.CanManageTasks != nil {
+			curCanTasks = *in.CanManageTasks
+		}
+		if in.CanManageFamily != nil {
+			curCanFamily = *in.CanManageFamily
 		}
 		if in.Username != nil {
 			u := strings.ToLower(strings.TrimSpace(*in.Username))
@@ -3446,19 +3514,22 @@ func (s *Store) UpdateParent(familyID, operatorParentID, parentID string, in Upd
 			updatedAt = nowMs()
 		}
 		if _, err := tx.Exec(
-			"UPDATE parents SET username = ?, display_name = ?, password_hash = ?, password_plain = ?, avatar_idx = ?, avatar_data = ?, avatar_updated_at = ?, health_role = ? WHERE id = ? AND family_id = ?",
-			curUser, curDisp, curHash, curPlain, curIdx, curData, updatedAt, curRole, parentID, familyID,
+			"UPDATE parents SET username = ?, display_name = ?, password_hash = ?, password_plain = ?, avatar_idx = ?, avatar_data = ?, avatar_updated_at = ?, health_role = ?, can_manage_tasks = ?, can_manage_family = ? WHERE id = ? AND family_id = ?",
+			curUser, curDisp, curHash, curPlain, curIdx, curData, updatedAt, curRole, boolToInt(curCanTasks), boolToInt(curCanFamily), parentID, familyID,
 		); err != nil {
 			return err
 		}
 		out = &ParentDTO{
-			ID:          parentID,
-			Username:    curUser,
-			DisplayName: curDisp,
-			AvatarIdx:   curIdx,
-			AvatarURL:   avatarURL("parent", parentID, curData != "", updatedAt),
-			HealthRole:  curRole,
-			CreatedAt:   createdAt,
+			ID:              parentID,
+			Username:        curUser,
+			DisplayName:     curDisp,
+			AvatarIdx:       curIdx,
+			AvatarURL:       avatarURL("parent", parentID, curData != "", updatedAt),
+			IsOwner:         curIsOwner,
+			CanManageTasks:  curCanTasks,
+			CanManageFamily: curCanFamily,
+			HealthRole:      curRole,
+			CreatedAt:       createdAt,
 		}
 		return nil
 	})
@@ -3470,15 +3541,20 @@ func (s *Store) DeleteParent(familyID, operatorParentID, targetParentID string) 
 		return errors.New("不能移除当前正在登录的家长账号")
 	}
 	return s.db.WithTx(func(tx *Tx) error {
-		if s.getParentHealthRoleLocked(tx, familyID, operatorParentID) != "editor" {
-			return fmt.Errorf("%w: 仅可编辑权限家长可移除其他家长账号", ErrForbidden)
+		if !s.getParentPermissionsLocked(tx, familyID, operatorParentID).IsOwner {
+			return fmt.Errorf("%w: 仅创建家庭的初始家长可移除其他家长账号", ErrForbidden)
 		}
 		var exists int
-		if err := tx.QueryRow("SELECT 1 FROM parents WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+		var targetOwner int
+		if err := tx.QueryRow("SELECT 1, COALESCE(is_owner, 0) FROM parents WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
 			exists = r.Int(0)
+			targetOwner = r.Int(1)
 			return nil
 		}, targetParentID, familyID); err != nil || exists == 0 {
 			return ErrNotFound
+		}
+		if targetOwner != 0 {
+			return errors.New("不能移除创建家庭的初始家长")
 		}
 		var cnt int
 		_ = tx.QueryRow("SELECT COUNT(*) FROM parents WHERE family_id = ?", func(r SQLiteRow) error {

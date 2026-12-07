@@ -1629,7 +1629,7 @@ func TestAdventureTaskBadgeTiersAndInlineChallengeState(t *testing.T) {
 func TestFamilyHealthRecordsPermissionsBmiAndMetricsConfig(t *testing.T) {
 	ts, _, _ := newTestServer(t)
 
-	// 1. 注册家庭：创始家长默认 health_role=editor
+	// 1. 注册家庭：初始家长默认 is_owner=true、can_manage_tasks=true、can_manage_family=true、health_role=editor
 	st, reg := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
 		"familyName": "健康守护家", "displayName": "妈妈", "username": "h_mom", "password": "pass1234",
 		"childName": "安安", "childUsername": "h_kid", "childPassword": "pass1234",
@@ -1640,21 +1640,23 @@ func TestFamilyHealthRecordsPermissionsBmiAndMetricsConfig(t *testing.T) {
 	momTok := reg["token"].(string)
 	momID := reg["parent"].(map[string]any)["id"].(string)
 	kidID := reg["firstChildId"].(string)
-	if reg["parent"].(map[string]any)["health_role"] != "editor" {
-		t.Fatalf("expected founding parent health_role=editor, got %+v", reg["parent"])
+	momPar := reg["parent"].(map[string]any)
+	if momPar["health_role"] != "editor" || momPar["is_owner"] != true || momPar["can_manage_tasks"] != true || momPar["can_manage_family"] != true {
+		t.Fatalf("expected founding parent full owner permissions, got %+v", momPar)
 	}
 
-	// 2. 添加「仅查看」家长（爷爷）：只能查看全家人，在健康模块只能记录与修改本人数据
+	// 2. 初始家长添加「仅查看」家长（爷爷）：关闭「任务」「家庭」标签使能开关，健康模块仅本人可记
 	st, gpRes := doJSON(t, ts, "POST", "/api/parent/parents", momTok, map[string]any{
-		"username": "h_grandpa", "displayName": "爷爷", "password": "pass1234", "health_role": "viewer",
+		"username": "h_grandpa", "displayName": "爷爷", "password": "pass1234",
+		"health_role": "viewer", "can_manage_tasks": false, "can_manage_family": false,
 	})
-	if st != 201 || gpRes["health_role"] != "viewer" {
+	if st != 201 || gpRes["health_role"] != "viewer" || gpRes["can_manage_tasks"] != false || gpRes["can_manage_family"] != false || gpRes["is_owner"] != false {
 		t.Fatalf("add viewer parent failed: %d %+v", st, gpRes)
 	}
 	gpID := gpRes["id"].(string)
 
 	st, gpLogin := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{"username": "h_grandpa", "password": "pass1234"})
-	if st != 200 || gpLogin["parent"].(map[string]any)["health_role"] != "viewer" {
+	if st != 200 || gpLogin["parent"].(map[string]any)["health_role"] != "viewer" || gpLogin["parent"].(map[string]any)["can_manage_tasks"] != false {
 		t.Fatalf("viewer login failed: %d %+v", st, gpLogin)
 	}
 	gpTok := gpLogin["token"].(string)
@@ -1665,20 +1667,24 @@ func TestFamilyHealthRecordsPermissionsBmiAndMetricsConfig(t *testing.T) {
 	}
 	kidTok := kLogin["token"].(string)
 
-	// 不能把唯一一位 editor 降级成 viewer
-	st, _ = doJSON(t, ts, "PATCH", "/api/parent/parents/"+momID, momTok, map[string]any{"health_role": "viewer"})
+	// 不能关闭初始家长自己的权限或降级健康权
+	st, _ = doJSON(t, ts, "PATCH", "/api/parent/parents/"+momID, momTok, map[string]any{"can_manage_tasks": false})
 	if st != 400 {
-		t.Fatalf("expected 400 when downgrading last editor, got %d", st)
+		t.Fatalf("expected 400 when disabling founding owner's task tab, got %d", st)
 	}
 
-	// 3. 只读家长（爷爷）不可创建任务、不可给别人录健康数据、不可自行提权，但可记录与修改本人血压/血糖！
+	// 3. 只读家长（爷爷）因关闭了「任务」和「家庭」使能开关且无他人健康写权限，不可新建任务/改家庭/改他人健康，也不可自行打开开关，但可记录与修改本人血压！
 	st, _ = doJSON(t, ts, "POST", "/api/parent/tasks", gpTok, map[string]any{"label": "违规任务", "pts": 2})
 	if st != 403 {
-		t.Fatalf("expected 403 for viewer creating task, got %d", st)
+		t.Fatalf("expected 403 when tasks tab disabled for parent, got %d", st)
 	}
-	st, _ = doJSON(t, ts, "PATCH", "/api/parent/parents/"+gpID, gpTok, map[string]any{"health_role": "editor"})
+	st, _ = doJSON(t, ts, "PATCH", "/api/parent/children/"+kidID, gpTok, map[string]any{"age": 8})
 	if st != 403 {
-		t.Fatalf("expected 403 for viewer self-escalating role, got %d", st)
+		t.Fatalf("expected 403 when family tab disabled for parent, got %d", st)
+	}
+	st, _ = doJSON(t, ts, "PATCH", "/api/parent/parents/"+gpID, gpTok, map[string]any{"can_manage_tasks": true, "health_role": "editor"})
+	if st != 403 {
+		t.Fatalf("expected 403 for non-owner self-escalating tab/role permissions, got %d", st)
 	}
 	st, _ = doJSON(t, ts, "POST", "/api/parent/health/records", gpTok, map[string]any{
 		"member_type": "child", "member_id": kidID, "metric_type": "height", "val1": 130.0,
@@ -1686,6 +1692,21 @@ func TestFamilyHealthRecordsPermissionsBmiAndMetricsConfig(t *testing.T) {
 	})
 	if st != 403 {
 		t.Fatalf("expected 403 for viewer adding child health record, got %d", st)
+	}
+
+	// 初始家长可单独为爷爷打开「任务」标签使能（同时保持「家庭」关闭及仅记本人健康）
+	st, updGpTasks := doJSON(t, ts, "PATCH", "/api/parent/parents/"+gpID, momTok, map[string]any{"can_manage_tasks": true})
+	if st != 200 || updGpTasks["parent"].(map[string]any)["can_manage_tasks"] != true || updGpTasks["parent"].(map[string]any)["can_manage_family"] != false {
+		t.Fatalf("owner enabling grandpa task tab failed: %d %+v", st, updGpTasks)
+	}
+	st, gpTaskOk := doJSON(t, ts, "POST", "/api/parent/tasks", gpTok, map[string]any{"label": "爷爷布置跳绳", "pts": 3})
+	if st != 201 {
+		t.Fatalf("expected grandpa can create task once task tab enabled: %d %+v", st, gpTaskOk)
+	}
+	// 但因「家庭」开关仍关闭，依旧无法修改家庭孩子档案
+	st, _ = doJSON(t, ts, "PATCH", "/api/parent/children/"+kidID, gpTok, map[string]any{"age": 9})
+	if st != 403 {
+		t.Fatalf("expected 403 while family tab disabled, got %d", st)
 	}
 
 	st, gpSelfRec := doJSON(t, ts, "POST", "/api/parent/health/records", gpTok, map[string]any{
