@@ -99,6 +99,14 @@ func (s *SQLiteDB) prepareAndBindLocked(query string, args ...any) (*C.sqlite3_s
 			rc = C.sqlite3_bind_int64(stmt, idx, C.sqlite3_int64(v))
 		case int64:
 			rc = C.sqlite3_bind_int64(stmt, idx, C.sqlite3_int64(v))
+		case float64:
+			rc = C.sqlite3_bind_double(stmt, idx, C.double(v))
+		case *float64:
+			if v == nil {
+				rc = C.sqlite3_bind_null(stmt, idx)
+			} else {
+				rc = C.sqlite3_bind_double(stmt, idx, C.double(*v))
+			}
 		case *int:
 			if v == nil {
 				rc = C.sqlite3_bind_null(stmt, idx)
@@ -163,6 +171,18 @@ func (r SQLiteRow) NullableInt(col int) *int {
 		return nil
 	}
 	v := int(C.sqlite3_column_int64(r.stmt, C.int(col)))
+	return &v
+}
+
+func (r SQLiteRow) Float(col int) float64 {
+	return float64(C.sqlite3_column_double(r.stmt, C.int(col)))
+}
+
+func (r SQLiteRow) NullableFloat(col int) *float64 {
+	if r.IsNull(col) {
+		return nil
+	}
+	v := float64(C.sqlite3_column_double(r.stmt, C.int(col)))
 	return &v
 }
 
