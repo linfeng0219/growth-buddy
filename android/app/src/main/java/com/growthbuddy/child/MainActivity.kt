@@ -64,12 +64,12 @@ class MainActivity : AppCompatActivity() {
     private var lastAiBubbleText: String = ""
     private var lastAiBubbleAtMs: Long = 0L
     private var lastBubbleIsDynamic: Boolean = false
+    private var petTalkInFlight: Boolean = false
     private var activeNavTab: String = "home"
     private var lastDiscoverCols: Int = 0
     private var msgUnreadBadgeCount: Int = 0
     private var messagesDirty: Boolean = false
     private lateinit var messagesController: ChildMessagesTabController
-    private val petChatHistory = mutableListOf<Pair<String, String>>()
     private var petChatEnabledState: Boolean = true
     private var petChatSleepStartState: String = PetChatBoundary.DEFAULT_SLEEP_START
 
@@ -930,7 +930,7 @@ class MainActivity : AppCompatActivity() {
                 ServerPrefs.clearChildToken(this)
                 ServerPrefs.clearParentToken(this)
                 state = null
-                petChatHistory.clear()
+                petTalkInFlight = false
                 lastAiBubbleText = ""
                 lastBubbleIsDynamic = false
                 switchMainNav("home")
@@ -1102,7 +1102,7 @@ class MainActivity : AppCompatActivity() {
             if (!sound.isMuted()) {
                 sound.speakDynamic(freshReview.aiReviewComment)
             }
-        } else if (lastAiBubbleText.isNotEmpty() && (SystemClock.uptimeMillis() - lastAiBubbleAtMs) < 25_000L) {
+        } else if (petTalkInFlight || (lastAiBubbleText.isNotEmpty() && (SystemClock.uptimeMillis() - lastAiBubbleAtMs) < 45_000L)) {
             binding.tvBubble.text = lastAiBubbleText
         } else {
             lastBubbleIsDynamic = false
@@ -2176,7 +2176,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         layoutParams = LinearLayout.LayoutParams(
                             0,
-                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
                             1f
                         ).apply {
                             if (c > 0) marginStart = gap / 2
@@ -2229,14 +2229,14 @@ class MainActivity : AppCompatActivity() {
                     card.addView(TextView(this).apply {
                         text = mod.subtitle
                         textSize = if (compact) 11.5f else 12f
+                        minLines = 2
                         maxLines = 2
                         ellipsize = android.text.TextUtils.TruncateAt.END
                         setTextColor(0xFF6B6052.toInt())
                         setPadding(0, dp(4), 0, dp(8))
                         layoutParams = LinearLayout.LayoutParams(
                             LinearLayout.LayoutParams.MATCH_PARENT,
-                            0,
-                            1f
+                            LinearLayout.LayoutParams.WRAP_CONTENT
                         )
                     })
                     card.addView(TextView(this).apply {
@@ -3015,148 +3015,50 @@ class MainActivity : AppCompatActivity() {
         val activePet = st?.let { GrowthMeta.findActivePet(it.pets, it.child.activePetId) }
         val petName = st?.let { GrowthMeta.resolvePetDisplayName(it.child, it.catalog, activePet) } ?: "小伙伴"
 
+        if (PetChatBoundary.isNightCurfewNow(petChatSleepStartState)) {
+            switchMainNav("home")
+            requestPetAiTalk("")
+            return
+        }
+
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(8))
+            setPadding(dp(18), dp(12), dp(18), dp(4))
         }
-        val historyBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-        }
-        val historyScroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(250)
-            )
-            addView(historyBox)
-        }
-        outer.addView(historyScroll)
-
-        fun renderChatHistory() {
-            historyBox.removeAllViews()
-            if (petChatHistory.isEmpty()) {
-                historyBox.addView(TextView(this).apply {
-                    text = if (PetChatBoundary.isNightCurfewNow(petChatSleepStartState)) {
-                        PetChatBoundary.sleepReminderMessage(petName, petChatSleepStartState)
-                    } else {
-                        "💬 和${petName}开始连续聊天吧！它会记住刚才聊过的内容哦~"
-                    }
-                    textSize = 13f
-                    setTextColor(0xFF8A7E6E.toInt())
-                    gravity = Gravity.CENTER
-                    setPadding(dp(12), dp(36), dp(12), dp(36))
-                })
-                return
-            }
-            petChatHistory.forEach { (role, content) ->
-                val isUser = role == "user"
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = if (isUser) Gravity.END else Gravity.START
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(8) }
-                }
-                val bubble = TextView(this).apply {
-                    text = if (isUser) content else "🐾 $content"
-                    textSize = 13.5f
-                    setTextColor(if (isUser) Color.WHITE else 0xFF233128.toInt())
-                    setPadding(dp(12), dp(8), dp(12), dp(8))
-                    maxWidth = dp(260)
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(12).toFloat()
-                        setColor(if (isUser) 0xFF2F6B4F.toInt() else 0xFFFBF2E3.toInt())
-                    }
-                }
-                row.addView(bubble)
-                historyBox.addView(row)
-            }
-            historyScroll.post { historyScroll.fullScroll(View.FOCUS_DOWN) }
-        }
-        renderChatHistory()
-
-        val inputRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val input = EditText(this).apply {
+            hint = "想对${petName}说什么，或问个小问题..."
+            maxLines = 4
+            minLines = 2
+            gravity = Gravity.TOP or Gravity.START
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
+            )
         }
-        val input = EditText(this).apply {
-            hint = "继续和${petName}聊点什么..."
-            maxLines = 3
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val btnSend = Button(this).apply {
-            text = "发送"
-            textSize = 13f
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(0xFF2F6B4F.toInt())
-            }
-            layoutParams = LinearLayout.LayoutParams(dp(68), dp(40)).apply { marginStart = dp(8) }
-        }
-        inputRow.addView(input)
-        inputRow.addView(btnSend)
-        outer.addView(inputRow)
+        outer.addView(input)
 
         val dialog = AlertDialog.Builder(this)
-            .setTitle("💬 和${petName}连续对话")
+            .setTitle("💬 和${petName}对话")
             .setView(outer)
-            .setNeutralButton("🧹 新话题", null)
-            .setNegativeButton("关闭", null)
+            .setPositiveButton("发送", null)
+            .setNegativeButton("取消", null)
             .create()
 
+        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
         dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
-                api.request("DELETE", "/api/child/ai/pet-talk/history") { res ->
-                    if (res.json != null) syncPetQuotaFromJson(res.json)
-                    petChatHistory.clear()
-                    renderChatHistory()
-                    Toast.makeText(this, "已开启新话题，${petName}准备好啦！", Toast.LENGTH_SHORT).show()
-                }
-            }
-            btnSend.setOnClickListener {
+            input.requestFocus()
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
                 val txt = input.text.toString().trim()
-                if (txt.isEmpty()) return@setOnClickListener
-                input.setText("")
-                btnSend.isEnabled = false
-                petChatHistory.add("user" to txt)
-                renderChatHistory()
-                requestPetAiTalk(txt) {
-                    btnSend.isEnabled = true
-                    if (dialog.isShowing) {
-                        renderChatHistory()
-                    }
+                if (txt.isEmpty()) {
+                    Toast.makeText(this, "先输入想对${petName}说的话吧~", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
                 }
+                dialog.dismiss()
+                switchMainNav("home")
+                requestPetAiTalk(txt)
             }
         }
         dialog.show()
-
-        // 同步服务器持久化的近期对话记录
-        api.request("GET", "/api/child/ai/pet-talk/history") { res ->
-            if (!dialog.isShowing || !res.ok || res.json == null) return@request
-            syncPetQuotaFromJson(res.json)
-            syncPetHistoryFromJson(res.json)
-            renderChatHistory()
-        }
-    }
-
-    private fun syncPetHistoryFromJson(json: JSONObject) {
-        val arr = json.optJSONArray("history") ?: return
-        petChatHistory.clear()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val role = o.optString("role", "")
-            val content = o.optString("content", "")
-            if (role.isNotEmpty() && content.isNotEmpty()) {
-                petChatHistory.add(role to content)
-            }
-        }
     }
 
     private fun requestPetAiTalk(userMsg: String, onComplete: (() -> Unit)? = null) {
@@ -3171,31 +3073,33 @@ class MainActivity : AppCompatActivity() {
         syncPetQuotaFromChild(st)
         if (PetChatBoundary.isNightCurfewNow(petChatSleepStartState)) {
             val sleepLine = PetChatBoundary.sleepReminderMessage(petName, petChatSleepStartState)
+            petTalkInFlight = false
+            lastAiBubbleText = sleepLine
+            lastAiBubbleAtMs = SystemClock.uptimeMillis()
             lastBubbleIsDynamic = true
             binding.tvBubble.text = sleepLine
-            petChatHistory.add("assistant" to sleepLine)
             if (!sound.isMuted()) {
                 sound.speakDynamic(sleepLine)
             }
             onComplete?.invoke()
             return
         }
-        binding.petStageView.triggerPatAnimation()
+        val thinkingLine = "💭 ${petName}正在竖起耳朵听你说，想一想再回答你..."
+        petTalkInFlight = true
+        lastAiBubbleText = thinkingLine
+        lastAiBubbleAtMs = SystemClock.uptimeMillis()
         lastBubbleIsDynamic = true
-        binding.tvBubble.text = "💭 ${petName}正在竖起耳朵想怎么回复你..."
+        binding.petStageView.triggerPatAnimation()
+        binding.tvBubble.text = thinkingLine
 
         api.request("POST", "/api/child/ai/pet-talk", JSONObject().put("message", userMsg)) { res ->
             if (isFinishing || isDestroyed) return@request
+            petTalkInFlight = false
             if (res.json != null) {
                 syncPetQuotaFromJson(res.json)
             }
             val reply = res.json?.optString("reply", "")?.trim().orEmpty()
                 .ifEmpty { GrowthMeta.PAT_LINES[patIndex++ % GrowthMeta.PAT_LINES.size] }
-            if (res.json != null && res.json.has("history")) {
-                syncPetHistoryFromJson(res.json)
-            } else {
-                petChatHistory.add("assistant" to reply)
-            }
             lastAiBubbleText = reply
             lastAiBubbleAtMs = SystemClock.uptimeMillis()
             lastBubbleIsDynamic = true

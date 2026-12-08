@@ -975,7 +975,7 @@ func (s *Store) migrateDiscoverHealthLocked(tx *Tx) error {
 	updates := make([]kidModUpdate, 0)
 	if err := tx.Query("SELECT id, COALESCE(discover_modules, '') FROM children", func(r SQLiteRow) error {
 		trimmed := strings.TrimSpace(r.String(1))
-		if trimmed == "" {
+		if trimmed == "" || trimmed == "null" {
 			return nil
 		}
 		mods := parseDiscoverModulesJSON(trimmed)
@@ -6304,7 +6304,7 @@ func NormalizeDiscoverModules(raw []string) []string {
 
 func parseDiscoverModulesJSON(raw string) []string {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
+	if trimmed == "" || trimmed == "null" {
 		return append([]string(nil), DefaultDiscoverModules...)
 	}
 	var list []string

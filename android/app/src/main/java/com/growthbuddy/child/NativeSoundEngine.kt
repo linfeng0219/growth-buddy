@@ -155,6 +155,11 @@ class NativeSoundEngine(context: Context) {
         while (i < raw.length) {
             val cp = raw.codePointAt(i)
             val charCount = Character.charCount(cp)
+            if (cp == '℃'.code) {
+                sb.append("摄氏度")
+                i += charCount
+                continue
+            }
             val keep = (cp in 0x4E00..0x9FFF) ||
                 (cp in 0x3400..0x4DBF) ||
                 (cp in 'a'.code..'z'.code) ||
