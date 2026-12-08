@@ -293,7 +293,7 @@ func TestGeminiBusinessFlowsAndGracefulFallbacks(t *testing.T) {
 			replyText = `{"questions":[{"category":"趣味思维","question":"12 比 7 多几？","options":["5","4","6"],"explain":"12-7=5"}]}`
 		case strings.Contains(sys, "趣味小老师"):
 			replyText = "把 3 个苹果和 5 个苹果合在一起数，一共就是 8 个呀！"
-		case strings.Contains(sys, "住在「成长小伙伴」里的小宠物"):
+		case strings.Contains(sys, "住在「成长小伙伴」里的虚拟陪伴小宠物") || strings.Contains(sys, "住在「成长小伙伴」里的小宠物"):
 			replyText = "汪呜~ 乐乐小主人今天真棒，小元气给你比个大大的心！"
 		}
 
