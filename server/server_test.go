@@ -1828,22 +1828,28 @@ func TestFamilyHealthRecordsPermissionsBmiAndMetricsConfig(t *testing.T) {
 func TestDiscoverModulesLegacyHealthBackfillMigration(t *testing.T) {
 	ts, stStore, _ := newTestServer(t)
 
-	_, fam := doJSON(t, ts, "POST", "/api/auth/register", "", map[string]any{
-		"familyName": "发现页升级之家", "parentName": "爸爸", "username": "legacy_dad", "password": "pass1234",
+	stReg, fam := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName":    "发现页升级之家",
+		"displayName":   "爸爸",
+		"username":      "legacy_dad",
+		"password":      "pass1234",
+		"childName":     "乐乐",
+		"childUsername": "legacy_kid_a",
+		"childPassword": "pass1234",
 	})
+	if stReg != 201 {
+		t.Fatalf("register-family failed: %d %+v", stReg, fam)
+	}
 	dadTok := fam["token"].(string)
+	kidLegacyID := fam["firstChildId"].(string)
 
-	st1, kLegacyRes := doJSON(t, ts, "POST", "/api/parent/children", dadTok, map[string]any{
-		"name": "乐乐", "username": "legacy_kid_a", "password": "pass1234",
-	})
 	st2, kEmptyRes := doJSON(t, ts, "POST", "/api/parent/children", dadTok, map[string]any{
 		"name": "朵朵", "username": "legacy_kid_b", "password": "pass1234",
 	})
-	if st1 != 201 || st2 != 201 {
-		t.Fatalf("create children failed: %d %d", st1, st2)
+	if st2 != 201 {
+		t.Fatalf("create second child failed: %d %+v", st2, kEmptyRes)
 	}
-	kidLegacyID := kLegacyRes["child"].(map[string]any)["id"].(string)
-	kidEmptyID := kEmptyRes["child"].(map[string]any)["id"].(string)
+	kidEmptyID := kEmptyRes["id"].(string)
 
 	// 模拟老版本升级前场景：尚未记录迁移标记，乐乐保存过不含 health 的 6 模块，朵朵被家长清空为 []
 	if err := stStore.db.WithTx(func(tx *Tx) error {
