@@ -710,8 +710,8 @@ func TestChangelogLatestDate(t *testing.T) {
 		t.Fatalf("expected at least 2 changelog entries, got %+v", res["changelog"])
 	}
 	first, ok := arr[0].(map[string]any)
-	if !ok || first["date"] != "2026-12-03" {
-		t.Fatalf("expected newest changelog entry date 2026-12-03, got %+v", arr[0])
+	if !ok || first["date"] != "2026-12-08" {
+		t.Fatalf("expected newest changelog entry date 2026-12-08, got %+v", arr[0])
 	}
 	if _, hasSrv := first["server_items"].([]any); !hasSrv {
 		t.Fatalf("expected server_items in latest changelog entry: %+v", first)
