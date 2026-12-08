@@ -398,6 +398,8 @@ class MainActivity : AppCompatActivity() {
         updater.resumePendingInstallIfAllowed()
         if (activeNavTab == "messages" && ::messagesController.isInitialized) {
             messagesController.setTabActive(true)
+        } else if (activeNavTab == "discover") {
+            state?.let { renderDiscoverModules(it) }
         }
     }
 
@@ -2141,6 +2143,24 @@ class MainActivity : AppCompatActivity() {
                 onOpen = {
                     sound.playPat()
                     healthLauncher.launch(Intent(this, HealthActivity::class.java))
+                }
+            ),
+            DiscoverModuleSpec(
+                id = "dino_word",
+                icon = "🦕",
+                title = "恐龙识字",
+                subtitle = "恐龙岛救援大冒险：听音识字、找一找与描红收集恐龙卡",
+                bgHex = 0xFFF3FAF0.toInt(),
+                strokeHex = 0xFFBDE0B2.toInt(),
+                accentHex = 0xFF2D7A3E.toInt(),
+                badge = if (File(filesDir, "games/dino-word/index.html").let { it.exists() && it.length() > 1_000_000L }) {
+                    "已缓存 · 秒开"
+                } else {
+                    "离线缓存"
+                },
+                onOpen = {
+                    sound.playPat()
+                    startActivity(Intent(this, DinoWordActivity::class.java))
                 }
             )
         )

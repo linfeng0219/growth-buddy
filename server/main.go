@@ -70,7 +70,7 @@ func main() {
 		Addr:              host + ":" + port,
 		Handler:           app,
 		ReadHeaderTimeout: 15 * time.Second,
-		WriteTimeout:      5 * time.Minute, // 允许上传/下载大体积 APK
+		WriteTimeout:      10 * time.Minute, // 允许上传/下载大体积 APK 及离线游戏包
 		IdleTimeout:       60 * time.Second,
 	}
 

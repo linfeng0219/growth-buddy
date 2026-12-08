@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && rm -rf /var/lib/apt/lists/*
 ENV TZ=Asia/Shanghai
 COPY --from=builder /out/growth-buddy-server /app/growth-buddy-server
+COPY --from=builder /src/games /app/games
 RUN chmod +x /app/growth-buddy-server && mkdir -p /app/data/releases
 EXPOSE 3000
 CMD ["/app/growth-buddy-server"]

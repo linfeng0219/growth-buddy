@@ -169,7 +169,7 @@ data class ChildState(
 )
 
 object GrowthMeta {
-    val DEFAULT_DISCOVER_MODULES = listOf("focus", "adventure", "dex", "rope_jump", "timetable", "challenges", "health")
+    val DEFAULT_DISCOVER_MODULES = listOf("focus", "adventure", "dex", "rope_jump", "timetable", "challenges", "health", "dino_word")
 
     fun normalizeMinDifficulty(raw: String?): String = when (raw?.trim()?.lowercase()) {
         "easy", "normal", "hard" -> raw.trim().lowercase()

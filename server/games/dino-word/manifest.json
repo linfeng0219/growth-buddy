@@ -1,0 +1,13 @@
+{
+  "id": "dino_word",
+  "title": "恐龙岛救援队 · 识字大冒险",
+  "version": "2026.12.08-1",
+  "raw_bytes": 112013736,
+  "raw_sha256": "e8f0439515bb631f74db858fbc20bf982c80af9f0d26f88e91a9605061388269",
+  "gz_bytes": 78814756,
+  "gz_sha256": "57589c3ecfe8cfbd95801cb4e2650e2affe5a46dc585ff939d27fe89f09d21a3",
+  "parts": [
+    "dino-word.html.gz.00",
+    "dino-word.html.gz.01"
+  ]
+}

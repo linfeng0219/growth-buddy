@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -1851,9 +1852,9 @@ func TestDiscoverModulesLegacyHealthBackfillMigration(t *testing.T) {
 	}
 	kidEmptyID := kEmptyRes["id"].(string)
 
-	// 模拟老版本升级前场景：尚未记录迁移标记，乐乐保存过不含 health 的 6 模块，朵朵被家长清空为 []
+	// 模拟老版本升级前场景：尚未记录迁移标记，乐乐保存过不含 health/dino_word 的 6 模块，朵朵被家长清空为 []
 	if err := stStore.db.WithTx(func(tx *Tx) error {
-		if _, err := tx.Exec("DELETE FROM system_settings WHERE key = 'migrated_discover_health_v1'"); err != nil {
+		if _, err := tx.Exec("DELETE FROM system_settings WHERE key IN ('migrated_discover_health_v1', 'migrated_discover_dino_v1')"); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`UPDATE children SET discover_modules = '["focus","adventure","dex","rope_jump","timetable","challenges"]' WHERE id = ?`, kidLegacyID); err != nil {
@@ -1877,14 +1878,17 @@ func TestDiscoverModulesLegacyHealthBackfillMigration(t *testing.T) {
 	today := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
 	_, stA := doJSON(t, ts, "GET", "/api/child/state?date="+today, kidLegacyTok, nil)
 	modsA := stA["child"].(map[string]any)["discover_modules"].([]any)
-	hasHealthA := false
+	hasHealthA, hasDinoA := false, false
 	for _, m := range modsA {
 		if m == "health" {
 			hasHealthA = true
 		}
+		if m == "dino_word" {
+			hasDinoA = true
+		}
 	}
-	if !hasHealthA || len(modsA) != 7 {
-		t.Fatalf("expected legacy child to receive health module backfill, got %+v", modsA)
+	if !hasHealthA || !hasDinoA || len(modsA) != len(DefaultDiscoverModules) {
+		t.Fatalf("expected legacy child to receive health & dino_word backfill, got %+v", modsA)
 	}
 
 	_, stB := doJSON(t, ts, "GET", "/api/child/state?date="+today, kidEmptyTok, nil)
@@ -1893,12 +1897,12 @@ func TestDiscoverModulesLegacyHealthBackfillMigration(t *testing.T) {
 		t.Fatalf("expected explicitly cleared [] discover_modules to remain empty, got %+v", modsB)
 	}
 
-	// 迁移完成后，若家长之后主动关闭 health 并重启服务，不应再被强制恢复
+	// 迁移完成后，若家长之后主动关闭 health/dino_word 并重启服务，不应再被强制恢复
 	stPatch, _ := doJSON(t, ts, "PATCH", "/api/parent/children/"+kidLegacyID, dadTok, map[string]any{
 		"discover_modules": []string{"focus", "dex"},
 	})
 	if stPatch != 200 {
-		t.Fatalf("parent disable health failed: %d", stPatch)
+		t.Fatalf("parent disable modules failed: %d", stPatch)
 	}
 	if err := stStore.initSchema(); err != nil {
 		t.Fatalf("second initSchema failed: %v", err)
@@ -1906,6 +1910,95 @@ func TestDiscoverModulesLegacyHealthBackfillMigration(t *testing.T) {
 	_, stA2 := doJSON(t, ts, "GET", "/api/child/state?date="+today, kidLegacyTok, nil)
 	modsA2 := stA2["child"].(map[string]any)["discover_modules"].([]any)
 	if len(modsA2) != 2 || modsA2[0] != "focus" || modsA2[1] != "dex" {
-		t.Fatalf("expected manual parent toggle without health to persist across restarts, got %+v", modsA2)
+		t.Fatalf("expected manual parent toggle without health/dino_word to persist across restarts, got %+v", modsA2)
+	}
+}
+
+func TestDinoWordManifestAndBundleStreaming(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "test.db")
+	stStore, err := NewStore(dbPath, filepath.Join(dir, "releases"))
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	t.Cleanup(func() { _ = stStore.Close() })
+
+	gamesDir := filepath.Join(dir, "games")
+	dinoDir := filepath.Join(gamesDir, "dino-word")
+	if err := os.MkdirAll(dinoDir, 0o755); err != nil {
+		t.Fatalf("mkdir dinoDir failed: %v", err)
+	}
+
+	app := NewAppServer(stStore, "")
+	app.gamesDir = gamesDir
+	ts := httptest.NewServer(app)
+	t.Cleanup(ts.Close)
+
+	// 1. 尚未部署资源目录时 manifest 返回 available=false
+	st0, mf0 := doJSON(t, ts, "GET", "/api/games/dino-word/manifest", "", nil)
+	if st0 != 200 || mf0["available"] != false {
+		t.Fatalf("expected unavailable manifest when assets missing, got %d %+v", st0, mf0)
+	}
+
+	// 2. 写入分片 gzip 资源与 manifest.json
+	rawHTML := "<!DOCTYPE html><html><title>恐龙岛救援队</title><body>dino</body></html>"
+	var gzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzBuf)
+	_, _ = gzw.Write([]byte(rawHTML))
+	_ = gzw.Close()
+	gzBytes := gzBuf.Bytes()
+	mid := len(gzBytes) / 2
+	if err := os.WriteFile(filepath.Join(dinoDir, "part.00"), gzBytes[:mid], 0o644); err != nil {
+		t.Fatalf("write part0 failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dinoDir, "part.01"), gzBytes[mid:], 0o644); err != nil {
+		t.Fatalf("write part1 failed: %v", err)
+	}
+	rawSum := sha256.Sum256([]byte(rawHTML))
+	gzSum := sha256.Sum256(gzBytes)
+	mfJSON := fmt.Sprintf(`{"id":"dino_word","title":"恐龙岛救援队","version":"test-v1","raw_bytes":%d,"raw_sha256":"%x","gz_bytes":%d,"gz_sha256":"%x","parts":["part.00","part.01"]}`,
+		len(rawHTML), rawSum, len(gzBytes), gzSum)
+	if err := os.WriteFile(filepath.Join(dinoDir, "manifest.json"), []byte(mfJSON), 0o644); err != nil {
+		t.Fatalf("write manifest failed: %v", err)
+	}
+
+	st1, mf1 := doJSON(t, ts, "GET", "/api/games/dino-word/manifest", "", nil)
+	if st1 != 200 || mf1["available"] != true || mf1["version"] != "test-v1" || mf1["bundle_url"] != "/games/dino-word/bundle.gz" {
+		t.Fatalf("expected available manifest, got %d %+v", st1, mf1)
+	}
+
+	// 3. /games/dino-word/bundle.gz 返回完整拼接后的 gzip 包并支持 ETag 304
+	resp, err := http.Get(ts.URL + "/games/dino-word/bundle.gz")
+	if err != nil {
+		t.Fatalf("GET bundle.gz failed: %v", err)
+	}
+	gotGz, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != 200 || !bytes.Equal(gotGz, gzBytes) {
+		t.Fatalf("bundle.gz mismatch: status=%d len=%d want=%d", resp.StatusCode, len(gotGz), len(gzBytes))
+	}
+	etag := resp.Header.Get("ETag")
+	req304, _ := http.NewRequest("GET", ts.URL+"/games/dino-word/bundle.gz", nil)
+	req304.Header.Set("If-None-Match", etag)
+	resp304, err := http.DefaultClient.Do(req304)
+	if err != nil {
+		t.Fatalf("ETag check failed: %v", err)
+	}
+	_ = resp304.Body.Close()
+	if resp304.StatusCode != 304 {
+		t.Fatalf("expected 304 Not Modified for matching ETag, got %d", resp304.StatusCode)
+	}
+
+	// 4. 直接访问 /games/dino-word/index.html（无 Accept-Encoding: gzip）流式解压返回 HTML
+	reqHTML, _ := http.NewRequest("GET", ts.URL+"/games/dino-word/index.html", nil)
+	reqHTML.Header.Set("Accept-Encoding", "identity")
+	respHTML, err := http.DefaultClient.Do(reqHTML)
+	if err != nil {
+		t.Fatalf("GET index.html failed: %v", err)
+	}
+	gotHTML, _ := io.ReadAll(respHTML.Body)
+	_ = respHTML.Body.Close()
+	if respHTML.StatusCode != 200 || string(gotHTML) != rawHTML {
+		t.Fatalf("index.html mismatch: status=%d got=%q", respHTML.StatusCode, string(gotHTML))
 	}
 }

@@ -86,6 +86,7 @@ type AppServer struct {
 	store     *Store
 	publicFS  fs.FS
 	publicDir string
+	gamesDir  string
 	gemini    *GeminiClient
 	aiBgWg    sync.WaitGroup
 }
@@ -468,6 +469,10 @@ func (a *AppServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p := r.URL.Path
+	if strings.HasPrefix(p, "/games/dino-word") {
+		a.serveDinoGame(w, r)
+		return
+	}
 	if !strings.HasPrefix(p, "/api/") {
 		a.serveStatic(w, r)
 		return
@@ -575,6 +580,11 @@ func (a *AppServer) handleAPI(w http.ResponseWriter, r *http.Request) {
 				"server":  a.defaultReleaseNotesForPlatform("server", ""),
 			},
 		})
+		return
+	}
+
+	if m == http.MethodGet && p == "/api/games/dino-word/manifest" {
+		a.handleDinoManifest(w, r)
 		return
 	}
 

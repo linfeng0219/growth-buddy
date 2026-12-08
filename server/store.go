@@ -683,7 +683,10 @@ func (s *Store) initSchema() error {
 		if err := s.migrateChildPetsLocked(tx); err != nil {
 			return err
 		}
-		if err := s.migrateDiscoverHealthLocked(tx); err != nil {
+		if err := s.migrateDiscoverModuleLocked(tx, "migrated_discover_health_v1", "health"); err != nil {
+			return err
+		}
+		if err := s.migrateDiscoverModuleLocked(tx, "migrated_discover_dino_v1", "dino_word"); err != nil {
 			return err
 		}
 		var count int
@@ -956,14 +959,14 @@ func (s *Store) migrateChildPetsLocked(tx *Tx) error {
 	return nil
 }
 
-// migrateDiscoverHealthLocked 仅在升级到包含健康模块后的首次启动时，
-// 为历史库中已保存过旧版 discover_modules（非空且非主动清空 []）的孩子自动补齐 "health"。
-func (s *Store) migrateDiscoverHealthLocked(tx *Tx) error {
+// migrateDiscoverModuleLocked 仅在升级到包含新发现页模块后的首次启动时，
+// 为历史库中已保存过旧版 discover_modules（非空且非主动清空 []）的孩子自动补齐该模块。
+func (s *Store) migrateDiscoverModuleLocked(tx *Tx, settingKey, moduleID string) error {
 	var done string
-	_ = tx.QueryRow("SELECT value FROM system_settings WHERE key = 'migrated_discover_health_v1'", func(r SQLiteRow) error {
+	_ = tx.QueryRow("SELECT value FROM system_settings WHERE key = ?", func(r SQLiteRow) error {
 		done = strings.TrimSpace(r.String(0))
 		return nil
-	})
+	}, settingKey)
 	if done == "1" {
 		return nil
 	}
@@ -983,11 +986,11 @@ func (s *Store) migrateDiscoverHealthLocked(tx *Tx) error {
 			return nil
 		}
 		for _, m := range mods {
-			if m == "health" {
+			if m == moduleID {
 				return nil
 			}
 		}
-		mods = append(mods, "health")
+		mods = append(mods, moduleID)
 		updates = append(updates, kidModUpdate{
 			id:  r.String(0),
 			raw: encodeDiscoverModulesJSON(mods),
@@ -1004,9 +1007,9 @@ func (s *Store) migrateDiscoverHealthLocked(tx *Tx) error {
 	}
 
 	_, err := tx.Exec(
-		`INSERT INTO system_settings (key, value, updated_at) VALUES ('migrated_discover_health_v1', '1', ?)
+		`INSERT INTO system_settings (key, value, updated_at) VALUES (?, '1', ?)
 		 ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at`,
-		nowMs(),
+		settingKey, nowMs(),
 	)
 	return err
 }
@@ -6278,11 +6281,11 @@ func NormalizeMaxOwnedGroups(n int) int {
 	return n
 }
 
-var DefaultDiscoverModules = []string{"focus", "adventure", "dex", "rope_jump", "timetable", "challenges", "health"}
+var DefaultDiscoverModules = []string{"focus", "adventure", "dex", "rope_jump", "timetable", "challenges", "health", "dino_word"}
 
 func isValidDiscoverModule(id string) bool {
 	switch id {
-	case "focus", "adventure", "dex", "rope_jump", "timetable", "challenges", "health":
+	case "focus", "adventure", "dex", "rope_jump", "timetable", "challenges", "health", "dino_word":
 		return true
 	default:
 		return false
