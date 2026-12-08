@@ -132,7 +132,7 @@ type healthMetricSpec struct {
 var healthMetricSpecs = map[string]healthMetricSpec{
 	"height":         {Label: "身高", Unit: "cm", Min1: 30, Max1: 250},
 	"weight":         {Label: "体重", Unit: "kg", Min1: 2, Max1: 300},
-	"temperature":    {Label: "体温", Unit: "°C", Min1: 34.0, Max1: 43.0, DefaultCtx: "腋温"},
+	"temperature":    {Label: "体温", Unit: "°C", Min1: 34.0, Max1: 43.0, DefaultCtx: "耳温"},
 	"blood_pressure": {Label: "血压", Unit: "mmHg", Min1: 40, Max1: 280, HasVal2: true, Min2: 25, Max2: 200, Min3: 30, Max3: 240, DefaultCtx: "静息"},
 	"blood_sugar":    {Label: "血糖", Unit: "mmol/L", Min1: 0.5, Max1: 40.0, DefaultCtx: "空腹"},
 	"vision":         {Label: "视力", Unit: "", Min1: -20.0, Max1: 20.0, HasVal2: true, Min2: -20.0, Max2: 20.0, DefaultCtx: "5分制"},

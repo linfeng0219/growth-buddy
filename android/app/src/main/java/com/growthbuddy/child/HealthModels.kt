@@ -99,7 +99,7 @@ object HealthMeta {
         "temperature" to HealthMetricSpec(
             key = "temperature", label = "体温", icon = "🌡️", unit = "°C",
             val1Label = "体温 (°C)", val1Hint = "如 36.6", min1 = 34.0, max1 = 43.0,
-            contexts = listOf("腋温", "耳温", "额温", "口温")
+            contexts = listOf("耳温", "腋温", "额温", "口温")
         ),
         "blood_pressure" to HealthMetricSpec(
             key = "blood_pressure", label = "血压", icon = "💓", unit = "mmHg",

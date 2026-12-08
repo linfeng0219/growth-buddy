@@ -728,7 +728,8 @@
           <div class="hlth-more-wrap">
             <button type="button" class="sm" id="btnHealthMore">⋯ 更多 ▾</button>
             <div class="hlth-more-menu" id="hlthMoreMenu">
-              <button type="button" id="btnOpenAddHealthModal">➕ 记录健康数据</button>
+              <div id="hlthMoreQuickAdds"></div>
+              <div style="height:1px;background:var(--hair);margin:3px 2px"></div>
               <button type="button" id="btnHealthAiSummary">✨ AI 健康小结</button>
               <button type="button" id="btnHealthClinicSummary">🩺 就医速览</button>
             </div>
@@ -4956,7 +4957,7 @@
     height:{label:"身高",icon:"📏",unit:"cm",color:"#2f6b4f",contexts:["晨起净高","日常测量","儿保/体检"],val1Label:"身高 (cm)",placeholder1:"如：132.5"},
     weight:{label:"体重",icon:"⚖️",unit:"kg",color:"#0369a1",contexts:["晨起空腹","日常测量","睡前测量"],val1Label:"体重 (kg)",placeholder1:"如：28.4"},
     bmi:{label:"BMI",icon:"🧮",unit:"",color:"#b45309",contexts:[]},
-    temperature:{label:"体温",icon:"🌡️",unit:"°C",color:"#dc2626",contexts:["腋温","耳温","额温","口温"],val1Label:"体温 (°C)",placeholder1:"如：36.6"},
+    temperature:{label:"体温",icon:"🌡️",unit:"°C",color:"#dc2626",contexts:["耳温","腋温","额温","口温"],val1Label:"体温 (°C)",placeholder1:"如：36.6"},
     blood_pressure:{label:"血压",icon:"💓",unit:"mmHg",color:"#be123c",color2:"#2563eb",contexts:["静息","晨起","睡前","运动后"],val1Label:"收缩压 / 高压 (mmHg)",val2Label:"舒张压 / 低压 (mmHg)",placeholder1:"如：118",placeholder2:"如：76"},
     blood_sugar:{label:"血糖",icon:"🩸",unit:"mmol/L",color:"#7c3aed",contexts:["空腹","餐前","餐后1小时","餐后2小时","睡前"],val1Label:"血糖值 (mmol/L)",placeholder1:"如：5.4"},
     vision:{label:"视力",icon:"👀",unit:"",color:"#0d9488",color2:"#7c3aed",contexts:["5分制","小数视力","验光度数(D)"],val1Label:"左眼",val2Label:"右眼",placeholder1:"如：5.0",placeholder2:"如：5.0"}
@@ -5028,8 +5029,6 @@
     $id("hlthRecordsPane").style.display=isChart?"none":"block";
 
     $id("hlthRangeSelect").value=hlthState.range||"30d";
-    $id("btnOpenAddHealthModal").disabled=!sel.can_edit;
-    $id("btnOpenAddHealthModal").style.opacity=sel.can_edit?"1":"0.45";
 
     // 简化概览卡片：仅展示该成员开放指标与有效 BMI，去除冗余提示语
     var sg=$id("hlthSummaryGrid");sg.innerHTML="";
@@ -5045,6 +5044,23 @@
     var allowed=Array.isArray(sel.allowed_metrics)&&sel.allowed_metrics.length
       ? sel.allowed_metrics
       : ["height","weight","temperature","vision"];
+    var qaBox=$id("hlthMoreQuickAdds");
+    if(qaBox){
+      qaBox.innerHTML="";
+      allowed.forEach(function(k){
+        var meta=HEALTH_META[k];if(!meta)return;
+        var qb=document.createElement("button");
+        qb.type="button";
+        qb.disabled=!sel.can_edit;
+        qb.style.opacity=sel.can_edit?"1":"0.45";
+        qb.textContent=meta.icon+" 记录"+meta.label;
+        qb.addEventListener("click",function(){
+          $id("hlthMoreMenu").classList.remove("show");
+          openHealthModal(null, k);
+        });
+        qaBox.appendChild(qb);
+      });
+    }
     allowed.forEach(function(k){
       if(k!=="height"&&k!=="weight")return;
       var s=sum[k], meta=HEALTH_META[k];
@@ -5247,12 +5263,14 @@
     $id("hrPrivateWrap").style.display=isSelfPar?"flex":"none";
   }
 
-  function openHealthModal(existingRec){
+  function openHealthModal(existingRec, presetMetric){
     var ov=hlthState.overview;
     if(!ov)return;
     hlthState.editingId=existingRec?existingRec.id:null;
     hlthState.photoData=null;
-    $id("hrModalTitle").textContent=existingRec?"✏️ 编辑健康记录":"❤️ 记录健康数据";
+    var targetMetric=existingRec?existingRec.metric_type:((presetMetric&&HEALTH_META[presetMetric]&&presetMetric!=="bmi")?presetMetric:((hlthState.chartMetric&&hlthState.chartMetric!=="bmi")?hlthState.chartMetric:"height"));
+    var targetMeta=HEALTH_META[targetMetric];
+    $id("hrModalTitle").textContent=existingRec?"✏️ 编辑健康记录":(targetMeta?(targetMeta.icon+" 记录"+targetMeta.label):"❤️ 记录健康数据");
     var mSel=$id("hrMember");mSel.innerHTML="";
     (ov.members||[]).forEach(function(m){
       if(!m.can_edit)return;
@@ -5269,7 +5287,7 @@
       var defVal=(ov.selected_member&&ov.selected_member.can_edit)?(ov.selected_member.member_type+":"+ov.selected_member.id):(mSel.options[0]?mSel.options[0].value:"");
       mSel.value=defVal;
       mSel.disabled=(ov.current_role!=="editor");
-      $id("hrMetric").value=(hlthState.chartMetric&&hlthState.chartMetric!=="bmi")?hlthState.chartMetric:"height";
+      $id("hrMetric").value=targetMetric;
     }
     syncHealthFormFields();
     if(existingRec){
@@ -5320,7 +5338,6 @@
       m.classList.remove("show");
     }
   });
-  $id("btnOpenAddHealthModal").addEventListener("click",function(){$id("hlthMoreMenu").classList.remove("show");openHealthModal(null);});
   $id("btnCancelHealthRecord").addEventListener("click",function(){$id("healthRecordModal").classList.remove("show");});
   $id("btnSaveHealthRecord").addEventListener("click",async function(){
     try{

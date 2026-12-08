@@ -120,5 +120,6 @@ class HealthModelsTest {
         )
         val parsed = GrowthMeta.parseChildState(stateJson)
         assertEquals(listOf("height", "weight", "blood_sugar", "vision"), parsed.child.healthMetrics)
+        assertEquals("耳温", HealthMeta.specFor("temperature").contexts.firstOrNull())
     }
 }
