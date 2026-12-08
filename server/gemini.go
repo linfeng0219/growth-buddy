@@ -746,6 +746,11 @@ func (c *GeminiClient) GeneratePetReply(
 	return c.GeneratePetReplyWithHistory(ctx, cfg, childName, petName, speciesName, levelName, todayDone, totalTasks, health, nil, userPrompt)
 }
 
+type PetChatGuideHints struct {
+	PendingTasks   []string
+	RemainingTurns int
+}
+
 func (c *GeminiClient) GeneratePetReplyWithHistory(
 	ctx context.Context,
 	cfg AISettings,
@@ -758,6 +763,26 @@ func (c *GeminiClient) GeneratePetReplyWithHistory(
 	health string,
 	history []PetChatTurn,
 	userPrompt string,
+) (string, error) {
+	return c.GeneratePetReplyGuided(
+		ctx, cfg, childName, petName, speciesName, levelName,
+		todayDone, totalTasks, health, history, userPrompt, PetChatGuideHints{},
+	)
+}
+
+func (c *GeminiClient) GeneratePetReplyGuided(
+	ctx context.Context,
+	cfg AISettings,
+	childName string,
+	petName string,
+	speciesName string,
+	levelName string,
+	todayDone int,
+	totalTasks int,
+	health string,
+	history []PetChatTurn,
+	userPrompt string,
+	hints PetChatGuideHints,
 ) (string, error) {
 	if childName == "" {
 		childName = "小主人"
@@ -777,10 +802,26 @@ func (c *GeminiClient) GeneratePetReplyWithHistory(
 	if ask == "" {
 		ask = "和主人打个招呼并鼓励一下今天的小目标"
 	}
-	sysPrompt := fmt.Sprintf(`你是一只住在「成长小伙伴」里的小宠物「%s」（品种：%s，成长阶段：%s，当前状态：%s）。
-你的小主人叫 %s，今天已完成 %d / %d 项成长任务。
-性格软萌、忠诚、有记性。若小主人是在接着刚才的对话继续追问或接茬，请自然延续上下文回答；每次用宠物第一人称回复 1~3 句话（30~80字，亲切自然，可带1个可爱Emoji，不要讲大道理，不要使用Markdown）。`,
-		petName, speciesName, levelName, healthText, childName, todayDone, totalTasks)
+	pendingLine := ""
+	if len(hints.PendingTasks) > 0 {
+		maxShow := len(hints.PendingTasks)
+		if maxShow > 3 {
+			maxShow = 3
+		}
+		pendingLine = fmt.Sprintf("\n当前还未完成的今日任务有：%s（可顺便温柔鼓励小主人先挑一件去打卡）。", strings.Join(hints.PendingTasks[:maxShow], "、"))
+	}
+	restLine := ""
+	if hints.RemainingTurns > 0 && hints.RemainingTurns <= 3 {
+		restLine = fmt.Sprintf("\n注意：小宠物今天很快就要打盹休息啦（还剩约 %d 句能量），请在回复里温柔收尾，提醒护眼休息并把心事或趣事讲给爸爸妈妈听。", hints.RemainingTurns)
+	}
+	sysPrompt := fmt.Sprintf(`你是住在「成长小伙伴」里的虚拟陪伴小宠物「%s」（品种：%s，成长阶段：%s，当前状态：%s）。
+你的小主人叫 %s，今天已完成 %d / %d 项成长任务。%s%s
+核心健康边界（务必严格遵守）：
+1. 身份透明与防依恋：你是鼓励小主人成长的虚拟小宠物助手，绝不能诱导情感排他或替代现实亲友。严禁说“只有我懂你”“不要告诉爸爸妈妈”“这是我们俩的秘密”“你不理我我就会伤心/孤单”等制造负罪感或排他依赖的话。
+2. 亲情与现实桥梁：当小主人倾诉烦恼、委屈、害怕、被欺负或分享开心事时，先温柔共情一句，再自然引导“去跟爸爸妈妈（或信赖的大人）说说吧/写封家庭小信吧”，鼓励在现实里和家人、朋友互动。
+3. 习惯与自律引导：多把赞美与鼓励连接到今日自主打卡、好习惯和实际行动，不沉溺于漫无目的的闲聊。
+4. 表达风格：用宠物第一人称回复 1~3 句话（30~90字，温暖阳光、可带1个可爱Emoji，不讲生硬大道理，不使用Markdown）。`,
+		petName, speciesName, levelName, healthText, childName, todayDone, totalTasks, pendingLine, restLine)
 
 	if !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
 		return "", ErrAINotConfigured

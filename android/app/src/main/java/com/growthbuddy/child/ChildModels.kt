@@ -48,7 +48,10 @@ data class ChildInfo(
     val adventureXpLimit: Int = 10,
     val adventureWinsByDiff: Map<String, Int> = emptyMap(),
     val equippedBadge: EquippedBadge? = null,
-    val badgeCount: Int = 0
+    val badgeCount: Int = 0,
+    val petChatEnabled: Boolean = true,
+    val petChatDailyLimit: Int = PetChatBoundary.DEFAULT_DAILY_LIMIT,
+    val petChatUsedToday: Int = 0
 ) {
     fun qualifyingWinsToday(minDiff: String): Int {
         val e = adventureWinsByDiff["easy"] ?: 0
@@ -502,7 +505,10 @@ object GrowthMeta {
                         )
                     } else null
                 },
-                badgeCount = childObj.optInt("badge_count", 0)
+                badgeCount = childObj.optInt("badge_count", 0),
+                petChatEnabled = childObj.optBoolean("pet_chat_enabled", true),
+                petChatDailyLimit = childObj.optInt("pet_chat_daily_limit", PetChatBoundary.DEFAULT_DAILY_LIMIT).coerceIn(3, 50),
+                petChatUsedToday = childObj.optInt("pet_chat_used_today", 0).coerceAtLeast(0)
             ),
             childCount = obj.optInt("child_count", 1),
             tasks = tasks,
@@ -517,5 +523,32 @@ object GrowthMeta {
             activeChallenges = ChallengeMeta.parseChallengeArray(obj.optJSONArray("active_challenges")),
             availableChallengeCount = obj.optInt("available_challenge_count", 0).coerceAtLeast(0)
         )
+    }
+}
+
+object PetChatBoundary {
+    const val DEFAULT_DAILY_LIMIT = 15
+
+    fun isNightCurfewHourMinute(hour24: Int, minute: Int): Boolean {
+        val mins = hour24 * 60 + minute
+        return mins >= 21 * 60 + 30 || mins < 6 * 60 + 30
+    }
+
+    fun isNightCurfewNow(cal: java.util.Calendar = java.util.Calendar.getInstance()): Boolean {
+        return isNightCurfewHourMinute(
+            cal.get(java.util.Calendar.HOUR_OF_DAY),
+            cal.get(java.util.Calendar.MINUTE)
+        )
+    }
+
+    fun bannerText(enabled: Boolean, usedToday: Int, dailyLimit: Int, curfew: Boolean): String {
+        val safeLimit = dailyLimit.coerceIn(3, 50)
+        val safeUsed = usedToday.coerceAtLeast(0)
+        return when {
+            curfew -> "🌙 晚安时间到啦（21:30–06:30）· 虚拟小伙伴先睡觉咯，有事记得找爸爸妈妈~"
+            !enabled -> "🤖 虚拟成长小伙伴 · 家长已切换为“多跟家人面对面聊”模式"
+            safeUsed >= safeLimit -> "😴 虚拟成长小伙伴 · 今日已聊 $safeUsed/$safeLimit 次，充充电去陪爸妈和做任务吧~"
+            else -> "🤖 虚拟成长小伙伴 · 今日已聊 $safeUsed/$safeLimit 次 · 开心或心事记得也跟爸妈说说"
+        }
     }
 }

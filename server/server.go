@@ -1638,17 +1638,52 @@ func localFallbackPetTalk(st *ChildStateDTO) string {
 	if st != nil && st.Child.PetHealth == "hungry" {
 		return petName + "肚子咕咕叫啦，完成任务就能给我喂饱饱哦~"
 	}
-	if st != nil && len(st.Tasks) > 0 && len(st.TodayDoneIDs) >= len(st.Tasks) {
-		return "今天全部任务都通关啦！我为你欢呼，我们一起拍张合影吧！"
+	if st != nil && len(st.Tasks) > 0 {
+		doneSet := make(map[string]bool, len(st.TodayDoneIDs))
+		for _, id := range st.TodayDoneIDs {
+			doneSet[id] = true
+		}
+		if len(doneSet) >= len(st.Tasks) {
+			return "今天全部任务都通关啦！快把这个好消息告诉爸爸妈妈，我们再拍张合影吧~"
+		}
+		for _, t := range st.Tasks {
+			if !doneSet[t.ID] && strings.TrimSpace(t.Label) != "" {
+				return fmt.Sprintf("%s在为你加油！先去完成「%s」，有好玩的事也记得跟爸爸妈妈分享哦~", petName, t.Label)
+			}
+		}
 	}
 	lvIdx := 0
 	if st != nil {
 		lvIdx = LevelForXP(st.Child.XP)
 	}
 	if lvIdx >= 0 && lvIdx < len(Levels) {
-		return Levels[lvIdx].Talk
+		return Levels[lvIdx].Talk + " 遇到开心或烦心的事都可以跟爸爸妈妈说哦~"
 	}
 	return "今天也要元气满满哦，完成小任务我就会长大一点点！"
+}
+
+func localSafeParentBridgeReply(petName string) string {
+	if strings.TrimSpace(petName) == "" {
+		petName = "小伙伴"
+	}
+	return petName + "听到你现在很不好受，很心疼你 💛 我是虚拟小宠物，遇到这么重要的事，一定要马上告诉爸爸妈妈或身边信赖的大人，让他们抱抱你、陪你一起解决，好吗？"
+}
+
+func collectPendingTaskLabels(st *ChildStateDTO) []string {
+	if st == nil || len(st.Tasks) == 0 {
+		return nil
+	}
+	doneSet := make(map[string]bool, len(st.TodayDoneIDs))
+	for _, id := range st.TodayDoneIDs {
+		doneSet[id] = true
+	}
+	out := make([]string, 0, len(st.Tasks))
+	for _, t := range st.Tasks {
+		if !doneSet[t.ID] && strings.TrimSpace(t.Label) != "" {
+			out = append(out, t.Label)
+		}
+	}
+	return out
 }
 
 func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, familyID, childID string) {
@@ -1661,8 +1696,13 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 	}
 
 	if m == http.MethodGet && p == "/api/child/ai/pet-talk/history" {
+		quota, _ := a.store.GetPetChatQuotaStatus(familyID, childID, serverToday())
 		writeJSON(w, 200, map[string]any{
-			"history": a.store.ListRecentPetChatTurns(familyID, childID, 20),
+			"history":       a.store.ListRecentPetChatTurns(familyID, childID, 20),
+			"chat_enabled":  quota.Enabled,
+			"daily_limit":   quota.DailyLimit,
+			"used_today":    quota.UsedToday,
+			"limit_reached": quota.LimitReached,
 		})
 		return
 	}
@@ -1672,18 +1712,89 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 			writeJSON(w, 500, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, 200, map[string]any{"ok": true, "history": []PetChatTurn{}})
+		quota, _ := a.store.GetPetChatQuotaStatus(familyID, childID, serverToday())
+		writeJSON(w, 200, map[string]any{
+			"ok":            true,
+			"history":       []PetChatTurn{},
+			"chat_enabled":  quota.Enabled,
+			"daily_limit":   quota.DailyLimit,
+			"used_today":    quota.UsedToday,
+			"limit_reached": quota.LimitReached,
+		})
 		return
 	}
 
 	if m == http.MethodPost && p == "/api/child/ai/pet-talk" {
 		body, _ := readJSONMap(r, 0)
 		msg := strings.TrimSpace(mapStr(body, "message"))
-		st, err := a.store.GetChildState(familyID, childID, serverToday())
+		today := serverToday()
+		st, err := a.store.GetChildState(familyID, childID, today)
 		if err != nil {
 			writeJSON(w, 404, map[string]string{"error": "孩子档案不存在"})
 			return
 		}
+		petName := strings.TrimSpace(st.Child.PetName)
+		if petName == "" {
+			petName = "小伙伴"
+		}
+		sev, reason, suggestion := DetectPetChatSafetySignal(msg)
+		if sev != "" {
+			_ = a.store.CreatePetChatCareAlert(familyID, childID, sev, reason, suggestion)
+		}
+		if sev == "urgent" {
+			quota, _ := a.store.GetPetChatQuotaStatus(familyID, childID, today)
+			safeReply := localSafeParentBridgeReply(petName)
+			_ = a.store.AppendPetChatTurn(familyID, childID, msg, safeReply)
+			writeJSON(w, 200, map[string]any{
+				"reply":                 safeReply,
+				"ai_generated":          false,
+				"chat_enabled":          quota.Enabled,
+				"daily_limit":           quota.DailyLimit,
+				"used_today":            quota.UsedToday,
+				"limit_reached":         quota.LimitReached,
+				"suggest_parent_bridge": true,
+				"safety_bridge":         true,
+				"history":               a.store.ListRecentPetChatTurns(familyID, childID, 20),
+			})
+			return
+		}
+
+		quota, qErr := a.store.CheckAndConsumePetChatQuota(familyID, childID, today, msg != "")
+		if qErr != nil {
+			writeJSON(w, 404, map[string]string{"error": "孩子档案不存在"})
+			return
+		}
+		if !quota.Enabled {
+			disabledReply := petName + "现在先和爸爸妈妈一起开启“多跟家人聊天”模式啦，想分享的心情可以点下方「跟爸妈说」或直接去找爸爸妈妈~"
+			writeJSON(w, 200, map[string]any{
+				"reply":                 disabledReply,
+				"ai_generated":          false,
+				"chat_enabled":          false,
+				"daily_limit":           quota.DailyLimit,
+				"used_today":            quota.UsedToday,
+				"limit_reached":         false,
+				"suggest_parent_bridge": true,
+				"history":               a.store.ListRecentPetChatTurns(familyID, childID, 20),
+			})
+			return
+		}
+		if quota.LimitReached {
+			restReply := fmt.Sprintf("哈欠~ %s今天聊得够充实啦，眼睛要闭起来充充电 😴！剩下的好玩事快去跟爸爸妈妈讲一讲，或者去打卡今日小任务吧~", petName)
+			writeJSON(w, 200, map[string]any{
+				"reply":                 restReply,
+				"ai_generated":          false,
+				"chat_enabled":          true,
+				"daily_limit":           quota.DailyLimit,
+				"used_today":            quota.UsedToday,
+				"limit_reached":         true,
+				"suggest_parent_bridge": true,
+				"history":               a.store.ListRecentPetChatTurns(familyID, childID, 20),
+			})
+			return
+		}
+
+		remainingTurns := quota.DailyLimit - quota.UsedToday
+		suggestParent := sev == "care" || (remainingTurns <= 2)
 		fallback := localFallbackPetTalk(st)
 		cfg, cfgErr := a.store.GetAISettings()
 		if cfgErr != nil || !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
@@ -1691,9 +1802,14 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 				_ = a.store.AppendPetChatTurn(familyID, childID, msg, fallback)
 			}
 			writeJSON(w, 200, map[string]any{
-				"reply":        fallback,
-				"ai_generated": false,
-				"history":      a.store.ListRecentPetChatTurns(familyID, childID, 20),
+				"reply":                 fallback,
+				"ai_generated":          false,
+				"chat_enabled":          quota.Enabled,
+				"daily_limit":           quota.DailyLimit,
+				"used_today":            quota.UsedToday,
+				"limit_reached":         quota.UsedToday >= quota.DailyLimit,
+				"suggest_parent_bridge": suggestParent,
+				"history":               a.store.ListRecentPetChatTurns(familyID, childID, 20),
 			})
 			return
 		}
@@ -1714,7 +1830,7 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 			lvName = Levels[lvIdx].Name
 		}
 		history := a.store.ListRecentPetChatTurns(familyID, childID, 12)
-		reply, aiErr := a.gemini.GeneratePetReplyWithHistory(
+		reply, aiErr := a.gemini.GeneratePetReplyGuided(
 			r.Context(),
 			cfg,
 			st.Child.Name,
@@ -1726,15 +1842,24 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 			st.Child.PetHealth,
 			history,
 			msg,
+			PetChatGuideHints{
+				PendingTasks:   collectPendingTaskLabels(st),
+				RemainingTurns: remainingTurns,
+			},
 		)
 		if aiErr != nil || strings.TrimSpace(reply) == "" {
 			if msg != "" {
 				_ = a.store.AppendPetChatTurn(familyID, childID, msg, fallback)
 			}
 			writeJSON(w, 200, map[string]any{
-				"reply":        fallback,
-				"ai_generated": false,
-				"history":      a.store.ListRecentPetChatTurns(familyID, childID, 20),
+				"reply":                 fallback,
+				"ai_generated":          false,
+				"chat_enabled":          quota.Enabled,
+				"daily_limit":           quota.DailyLimit,
+				"used_today":            quota.UsedToday,
+				"limit_reached":         quota.UsedToday >= quota.DailyLimit,
+				"suggest_parent_bridge": suggestParent,
+				"history":               a.store.ListRecentPetChatTurns(familyID, childID, 20),
 			})
 			return
 		}
@@ -1743,11 +1868,19 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 			askToSave = "和我打个招呼"
 		}
 		_ = a.store.AppendPetChatTurn(familyID, childID, askToSave, reply)
+		if strings.Contains(reply, "爸爸妈妈") {
+			suggestParent = true
+		}
 		writeJSON(w, 200, map[string]any{
-			"reply":        reply,
-			"ai_generated": true,
-			"model":        cfg.Model,
-			"history":      a.store.ListRecentPetChatTurns(familyID, childID, 20),
+			"reply":                 reply,
+			"ai_generated":          true,
+			"model":                 cfg.Model,
+			"chat_enabled":          quota.Enabled,
+			"daily_limit":           quota.DailyLimit,
+			"used_today":            quota.UsedToday,
+			"limit_reached":         quota.UsedToday >= quota.DailyLimit,
+			"suggest_parent_bridge": suggestParent,
+			"history":               a.store.ListRecentPetChatTurns(familyID, childID, 20),
 		})
 		return
 	}
@@ -2218,6 +2351,16 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if m == http.MethodPost && p == "/api/parent/pet-alerts/read" {
+		body, _ := readJSONMap(r, 0)
+		if err := a.store.MarkPetChatAlertsRead(fid, mapStr(body, "id")); err != nil {
+			writeJSON(w, 400, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
+
 	if m == http.MethodPost && p == "/api/parent/avatar" {
 		body, err := readJSONMap(r, 2*1024*1024)
 		if err != nil {
@@ -2352,20 +2495,30 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 				if maxGroups == nil {
 					maxGroups = mapOptInt(body, "maxOwnedGroups")
 				}
+				petChatEnabled := mapOptBool(body, "pet_chat_enabled")
+				if petChatEnabled == nil {
+					petChatEnabled = mapOptBool(body, "petChatEnabled")
+				}
+				petChatLimit := mapOptInt(body, "pet_chat_daily_limit")
+				if petChatLimit == nil {
+					petChatLimit = mapOptInt(body, "petChatDailyLimit")
+				}
 				updated, err := a.store.UpdateChild(fid, cid, UpdateChildInput{
-					Name:            mapOptStr(body, "name"),
-					AvatarIdx:       avIdx,
-					AvatarData:      avData,
-					Pin:             mapOptStr(body, "pin"),
-					PetID:           mapOptStr(body, "pet_id"),
-					PetName:         mapOptStr(body, "pet_name"),
-					Username:        mapOptStr(body, "username"),
-					Password:        mapOptStr(body, "password"),
-					Age:             mapOptInt(body, "age"),
-					QuizDifficulty:  mapOptStr(body, "quiz_difficulty"),
-					DiscoverModules: discoverMods,
-					HealthMetrics:   healthMetrics,
-					MaxOwnedGroups:  maxGroups,
+					Name:              mapOptStr(body, "name"),
+					AvatarIdx:         avIdx,
+					AvatarData:        avData,
+					Pin:               mapOptStr(body, "pin"),
+					PetID:             mapOptStr(body, "pet_id"),
+					PetName:           mapOptStr(body, "pet_name"),
+					Username:          mapOptStr(body, "username"),
+					Password:          mapOptStr(body, "password"),
+					Age:               mapOptInt(body, "age"),
+					QuizDifficulty:    mapOptStr(body, "quiz_difficulty"),
+					DiscoverModules:   discoverMods,
+					HealthMetrics:     healthMetrics,
+					MaxOwnedGroups:    maxGroups,
+					PetChatEnabled:    petChatEnabled,
+					PetChatDailyLimit: petChatLimit,
 				})
 				if errors.Is(err, ErrNotFound) {
 					writeJSON(w, 404, map[string]string{"error": "孩子档案不存在"})

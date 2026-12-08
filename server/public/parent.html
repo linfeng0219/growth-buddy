@@ -300,6 +300,7 @@
     <div id="tabSwipeViewport">
     <!-- 1. 孩子总览（专注呈现状态总览） -->
     <section id="tab-overview">
+      <div id="petAlertsBox" style="display:none;margin-bottom:14px"></div>
       <div class="kid-overview-grid" id="kidOverviewGrid"></div>
     </section>
 
@@ -1121,6 +1122,16 @@
       <label>💬 最多自建好友群聊个数（0~20，0 表示禁止新建群聊）</label>
       <input id="kaMaxGroups" type="number" min="0" max="20" step="1" value="3">
     </div>
+    <div class="field" style="margin-top:8px;padding:10px;border:1px solid var(--hair);border-radius:10px;background:#fafcfb">
+      <label style="display:flex;align-items:center;gap:6px;margin-bottom:6px;cursor:pointer">
+        <input id="kaPetChatEnabled" type="checkbox" checked style="width:auto">
+        <span>🐾 允许宠物AI对话（引导向爸妈倾诉与自主打卡）</span>
+      </label>
+      <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)">
+        <span>每日次数上限（3~50次，达限后宠物自动休息）：</span>
+        <input id="kaPetChatLimit" type="number" min="3" max="50" step="1" value="15" style="width:76px">
+      </div>
+    </div>
     <div style="display:flex;gap:8px;margin-top:12px">
       <button class="primary" id="btnSaveKidAuth" style="flex:1">保存设置</button>
       <button class="ghost" id="btnCancelKidAuth">取消</button>
@@ -1866,7 +1877,52 @@
     updateMailboxAndImportOptions();
   }
 
+  function renderPetAlertsBox(){
+    var box=$id("petAlertsBox");
+    if(!box) return;
+    var alerts=(data&&Array.isArray(data.pet_chat_alerts))?data.pet_chat_alerts:[];
+    if(!alerts.length){box.style.display="none";box.innerHTML="";return;}
+    box.style.display="block";
+    var html='<div class="panel" style="margin:0;border-color:#f3c69f;background:#fffaf3"><div class="panel-head" style="margin-bottom:8px"><h2 style="color:#9a5210;font-size:15px">💛 情绪与安全关怀提醒（'+alerts.length+'）</h2><button type="button" class="sm" id="btnAckAllPetAlerts">全部已知晓</button></div><div style="font-size:12px;color:var(--muted);margin-bottom:8px">宠物仅传递需要家长温柔陪伴的信号，不直接展示孩子隐私聊天原文，请用倾听代替盘问。</div><div style="display:flex;flex-direction:column;gap:8px">';
+    alerts.forEach(function(a){
+      var isUrg=(a.severity==="urgent");
+      var badgeBg=isUrg?"#fdeaea":"#fff4e5",badgeCol=isUrg?"#b91c1c":"#b45309";
+      var badgeTxt=isUrg?"⚠️ 需即时陪伴关注":"💙 情绪倾诉提醒";
+      var tTxt="";
+      if(a.created_at){var d=new Date(a.created_at);tTxt=String(d.getMonth()+1)+"/"+String(d.getDate())+" "+String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0");}
+      html+='<div style="padding:10px 12px;border:1px solid #f2dec6;border-radius:10px;background:#fff;display:flex;justify-content:space-between;align-items:flex-start;gap:10px">'
+        +'<div style="flex:1;min-width:0">'
+        +'<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px">'
+        +'<span style="font-size:11px;padding:2px 7px;border-radius:999px;background:'+badgeBg+';color:'+badgeCol+';font-weight:700">'+badgeTxt+'</span>'
+        +'<strong style="font-size:13px">'+GBArt.esc(a.child_name||"小朋友")+'</strong>'
+        +(tTxt?'<span style="font-size:11px;color:var(--muted)">'+tTxt+'</span>':'')
+        +'</div>'
+        +'<div style="font-size:13px;color:var(--ink);line-height:1.45">'+GBArt.esc(a.reason||"")+'</div>'
+        +(a.suggestion?'<div style="font-size:12px;color:#7a4e24;margin-top:3px">💡 '+GBArt.esc(a.suggestion)+'</div>':'')
+        +'</div>'
+        +'<button type="button" class="sm ack-pet-alert" data-alert-id="'+GBArt.esc(a.id)+'">我知道了</button>'
+        +'</div>';
+    });
+    html+='</div></div>';
+    box.innerHTML=html;
+    var btnAll=$id("btnAckAllPetAlerts");
+    if(btnAll){
+      btnAll.addEventListener("click",async function(){
+        try{await api("/api/parent/pet-alerts/read",{method:"POST",body:"{}"});await loadOverview();}
+        catch(e){showToast(e.message,true);}
+      });
+    }
+    box.querySelectorAll(".ack-pet-alert").forEach(function(btn){
+      btn.addEventListener("click",async function(){
+        var aid=btn.getAttribute("data-alert-id")||"";
+        try{await api("/api/parent/pet-alerts/read",{method:"POST",body:JSON.stringify({id:aid})});await loadOverview();}
+        catch(e){showToast(e.message,true);}
+      });
+    });
+  }
+
   function renderOverview(){
+    renderPetAlertsBox();
     var g=$id("kidOverviewGrid");g.innerHTML="";
     var cat=data.catalog||[];
     data.children.forEach(function(c){
@@ -2893,6 +2949,8 @@
       cb.checked=hmList.indexOf(cb.getAttribute("data-ka-hm"))>=0;
     });
     $id("kaMaxGroups").value=String(typeof c.max_owned_groups==="number"?c.max_owned_groups:3);
+    $id("kaPetChatEnabled").checked=(c.pet_chat_enabled!==false);
+    $id("kaPetChatLimit").value=String(typeof c.pet_chat_daily_limit==="number"&&c.pet_chat_daily_limit>=3?c.pet_chat_daily_limit:15);
     $id("kaMsg").textContent="";
     $id("kidAuthModal").classList.add("show");
   }
@@ -2911,13 +2969,18 @@
       var rawMax=parseInt($id("kaMaxGroups").value,10);
       if(isNaN(rawMax)) rawMax=3;
       rawMax=Math.max(0,Math.min(20,rawMax));
+      var rawPetLimit=parseInt($id("kaPetChatLimit").value,10);
+      if(isNaN(rawPetLimit)) rawPetLimit=15;
+      rawPetLimit=Math.max(3,Math.min(50,rawPetLimit));
       var payload={
         username:$id("kaUser").value.trim(),
         age:parseInt($id("kaAge").value,10)||7,
         quiz_difficulty:$id("kaDiff").value||"normal",
         discover_modules:mods,
         health_metrics:hMetrics,
-        max_owned_groups:rawMax
+        max_owned_groups:rawMax,
+        pet_chat_enabled:!!$id("kaPetChatEnabled").checked,
+        pet_chat_daily_limit:rawPetLimit
       };
       var pw=$id("kaPass").value;
       if(pw!=="") payload.password=pw;
@@ -3193,11 +3256,12 @@
         if(c.health_metrics.indexOf("blood_sugar")>=0) hmExtra.push("血糖");
       }
       var hmTag=hmExtra.length?("❤️ 开放"+hmExtra.join("/")):"❤️ 常规健康项";
+      var petChatTag=c.pet_chat_enabled===false?"🐾 宠物对话暂停":("🐾 对话 "+(c.pet_chat_used_today||0)+"/"+(c.pet_chat_daily_limit||15));
       var row=createPersonCard({
         avatarHtml:GBArt.avatarHtml(c.avatar_idx,c.avatar_url,40),
         name:c.name,
         badge:'<span class="tag-all">'+ageDiffTxt+'</span>',
-        tags:[accTxt,petTag,'⭐ '+c.xp+' XP','🧭 发现 '+modsLen+'/'+ALL_DISCOVER_MODS.length,hmTag,'💬 建群上限 '+maxGrps],
+        tags:[accTxt,petTag,'⭐ '+c.xp+' XP','🧭 发现 '+modsLen+'/'+ALL_DISCOVER_MODS.length,hmTag,'💬 建群上限 '+maxGrps,petChatTag],
         actionsHtml:'<button type="button" class="sm set-avatar">设头像</button><button type="button" class="sm set-auth">账号/发现页</button><button type="button" class="sm set-tt">📅 课程表</button><button type="button" class="sm danger del-kid">删除</button>'
       });
       row.querySelector(".set-avatar").addEventListener("click",function(){openAvatarModal({kind:"child",child:c});});

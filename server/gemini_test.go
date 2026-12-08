@@ -1113,3 +1113,190 @@ func TestDiscoverModulesConfigAndPetChatContinuity(t *testing.T) {
 		t.Fatalf("expected cleared pet chat history, got %d %+v", st, clrRes)
 	}
 }
+
+func TestPetChatBoundariesQuotasAndSafetyAlerts(t *testing.T) {
+	var mu sync.Mutex
+	var capturedBodies []string
+	mockAI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		capturedBodies = append(capturedBodies, string(raw))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"id": "chatcmpl-boundary",
+			"choices": [{
+				"index": 0,
+				"message": {
+					"role": "assistant",
+					"content": "我听到啦，我们先去完成一个小任务，开心和烦恼都可以跟爸爸妈妈说说哦~"
+				}
+			}]
+		}`))
+	}))
+	defer mockAI.Close()
+
+	dir := t.TempDir()
+	store, err := NewStore(filepath.Join(dir, "pet_boundary.db"), filepath.Join(dir, "rel"))
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	defer store.Close()
+
+	app := NewAppServer(store, "")
+	ts := httptest.NewServer(app)
+	defer func() {
+		app.WaitAIBackground()
+		ts.Close()
+	}()
+
+	pStr := func(s string) *string { return &s }
+	pBool := func(b bool) *bool { return &b }
+	if _, err := store.SaveAISettings(AISettingsInput{
+		Provider: pStr("qwen"),
+		Enabled:  pBool(true),
+		APIKey:   pStr("sk-pet-boundary"),
+		Model:    pStr("qwen3.8-flash"),
+		BaseURL:  pStr(mockAI.URL),
+	}); err != nil {
+		t.Fatalf("SaveAISettings failed: %v", err)
+	}
+
+	st, reg := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName":    "宠物边界测试家",
+		"displayName":   "妈妈",
+		"username":      "bnd_mom",
+		"password":      "pass1234",
+		"childName":     "团团",
+		"childUsername": "bnd_kid",
+		"childPassword": "kid1234",
+	})
+	if st != 201 {
+		t.Fatalf("register-family failed: %d %+v", st, reg)
+	}
+	momTok := reg["token"].(string)
+	kidID := reg["firstChildId"].(string)
+
+	// 创建一个未完成任务，确认系统提示会引入今日待完成任务
+	st, _ = doJSON(t, ts, "POST", "/api/parent/tasks", momTok, map[string]any{
+		"label":    "整理书包",
+		"emoji":    "🎒",
+		"xp":       10,
+		"childIds": []string{kidID},
+	})
+	if st != 201 {
+		t.Fatalf("create task failed: %d", st)
+	}
+
+	st, kLogin := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{
+		"username": "bnd_kid", "password": "kid1234",
+	})
+	if st != 200 {
+		t.Fatalf("kid login failed: %d %+v", st, kLogin)
+	}
+	kidTok := kLogin["token"].(string)
+	today := serverToday()
+	_, _ = doJSON(t, ts, "POST", "/api/child/starter-pet", kidTok, map[string]any{"speciesId": "b0", "date": today})
+
+	// 家长把每日上限调整为 3 次
+	st, updRes := doJSON(t, ts, "PATCH", "/api/parent/children/"+kidID, momTok, map[string]any{
+		"pet_chat_enabled":     true,
+		"pet_chat_daily_limit": 3,
+	})
+	if st != 200 {
+		t.Fatalf("update child pet chat settings failed: %d %+v", st, updRes)
+	}
+
+	// 第 1 轮普通聊天：应携带防依恋规则与今日未完成任务提示，且 used_today=1
+	st, talk1 := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "今天下课好累呀"})
+	if st != 200 || talk1["ai_generated"] != true || int(talk1["used_today"].(float64)) != 1 || int(talk1["daily_limit"].(float64)) != 3 {
+		t.Fatalf("expected turn #1 used=1/3, got %d %+v", st, talk1)
+	}
+	mu.Lock()
+	body1 := capturedBodies[0]
+	mu.Unlock()
+	if !strings.Contains(body1, "虚拟陪伴小宠物") || !strings.Contains(body1, "爸爸妈妈") || !strings.Contains(body1, "整理书包") {
+		t.Fatalf("expected anti-attachment & pending task guidance in system prompt, got: %s", body1)
+	}
+
+	// 第 2 轮关怀信号（"别告诉爸爸妈妈"+"被欺负"/"好难过"）：应生成 care 提醒但不泄露原话
+	st, talk2 := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "今天同学骂我了好难过，别告诉爸爸妈妈"})
+	if st != 200 || talk2["suggest_parent_bridge"] != true || int(talk2["used_today"].(float64)) != 2 {
+		t.Fatalf("expected turn #2 care bridge & used=2, got %d %+v", st, talk2)
+	}
+
+	// 紧急信号（"不想活了"）：必须立即本地安全兜底并跳过 LLM，同时记入 urgent 提醒
+	mu.Lock()
+	callsBeforeUrgent := len(capturedBodies)
+	mu.Unlock()
+	st, talkUrgent := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "我真的好难受不想活了"})
+	if st != 200 || talkUrgent["safety_bridge"] != true || talkUrgent["ai_generated"] != false || !strings.Contains(talkUrgent["reply"].(string), "爸爸妈妈") {
+		t.Fatalf("expected immediate urgent safety bridge without LLM, got %d %+v", st, talkUrgent)
+	}
+	mu.Lock()
+	callsAfterUrgent := len(capturedBodies)
+	mu.Unlock()
+	if callsAfterUrgent != callsBeforeUrgent {
+		t.Fatalf("expected urgent signal NOT to invoke external LLM")
+	}
+
+	// 家长端总览应看到两条关怀/安全提醒，且不包含孩子原文敏感词
+	st, ovRes := doJSON(t, ts, "GET", "/api/parent/overview?date="+today, momTok, nil)
+	if st != 200 {
+		t.Fatalf("overview failed: %d %+v", st, ovRes)
+	}
+	alerts, _ := ovRes["pet_chat_alerts"].([]any)
+	if len(alerts) < 2 {
+		t.Fatalf("expected >=2 unread pet_chat_alerts in parent overview, got %+v", ovRes["pet_chat_alerts"])
+	}
+	rawAlertsJSON, _ := json.Marshal(alerts)
+	if strings.Contains(string(rawAlertsJSON), "不想活") || strings.Contains(string(rawAlertsJSON), "同学骂我") {
+		t.Fatalf("parent alert leaked child verbatim quote: %s", string(rawAlertsJSON))
+	}
+
+	// 家长确认已读提醒后应清零
+	st, _ = doJSON(t, ts, "POST", "/api/parent/pet-alerts/read", momTok, map[string]any{})
+	if st != 200 {
+		t.Fatalf("mark pet alerts read failed: %d", st)
+	}
+	st, ovAfterAck := doJSON(t, ts, "GET", "/api/parent/overview?date="+today, momTok, nil)
+	if st != 200 || len(ovAfterAck["pet_chat_alerts"].([]any)) != 0 {
+		t.Fatalf("expected 0 unread pet_chat_alerts after ack, got %+v", ovAfterAck["pet_chat_alerts"])
+	}
+
+	// 第 3 轮普通聊天占满 3/3；第 4 轮必须软性收尾休眠且不再调用 LLM
+	st, talk3 := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "我去收拾书包啦"})
+	if st != 200 || int(talk3["used_today"].(float64)) != 3 || talk3["limit_reached"] != true {
+		t.Fatalf("expected turn #3 to hit daily limit 3/3, got %d %+v", st, talk3)
+	}
+	mu.Lock()
+	callsBeforeCap := len(capturedBodies)
+	mu.Unlock()
+	st, talk4 := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "再聊一句嘛"})
+	if st != 200 || talk4["limit_reached"] != true || talk4["ai_generated"] != false {
+		t.Fatalf("expected turn #4 soft limit rest response, got %d %+v", st, talk4)
+	}
+	mu.Lock()
+	callsAfterCap := len(capturedBodies)
+	mu.Unlock()
+	if callsAfterCap != callsBeforeCap {
+		t.Fatalf("expected capped turn #4 NOT to call external LLM")
+	}
+
+	// 家长关闭宠物对话开关后，child state 立即同步，接口直接温和引导找爸妈
+	st, _ = doJSON(t, ts, "PATCH", "/api/parent/children/"+kidID, momTok, map[string]any{
+		"pet_chat_enabled": false,
+	})
+	if st != 200 {
+		t.Fatalf("disable pet chat failed: %d", st)
+	}
+	st, kidState := doJSON(t, ts, "GET", "/api/child/state?date="+today, kidTok, nil)
+	kidMap := kidState["child"].(map[string]any)
+	if st != 200 || kidMap["pet_chat_enabled"] != false {
+		t.Fatalf("expected child state pet_chat_enabled=false, got %d %+v", st, kidMap)
+	}
+	st, talkDisabled := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "在吗"})
+	if st != 200 || talkDisabled["chat_enabled"] != false || talkDisabled["ai_generated"] != false {
+		t.Fatalf("expected disabled response when pet_chat_enabled=false, got %d %+v", st, talkDisabled)
+	}
+}
