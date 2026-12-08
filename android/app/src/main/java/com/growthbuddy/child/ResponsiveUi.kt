@@ -53,6 +53,16 @@ object ResponsiveUi {
         else -> phoneCols
     }
 
+    fun discoverColumns(m: Metrics): Int {
+        if (m.widthDp < 340) return 1
+        return columnsForWidth(
+            widthDp = m.widthDp,
+            phoneCols = 2,
+            tabletPortCols = 3,
+            tabletLandCols = 4
+        )
+    }
+
     fun metrics(activity: Activity): Metrics {
         val cfg = activity.resources.configuration
         val dm: DisplayMetrics = activity.resources.displayMetrics

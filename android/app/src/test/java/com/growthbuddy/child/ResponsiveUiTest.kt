@@ -14,6 +14,8 @@ class ResponsiveUiTest {
         assertFalse(m.isLandscape)
         assertFalse(m.isDesktopSplit)
         assertEquals(2, ResponsiveUi.columnsForWidth(m.widthDp))
+        assertEquals(2, ResponsiveUi.discoverColumns(m))
+        assertEquals(1, ResponsiveUi.discoverColumns(ResponsiveUi.computeMetrics(320, 640, 320)))
     }
 
     @Test

@@ -65,6 +65,7 @@ class MainActivity : AppCompatActivity() {
     private var lastAiBubbleAtMs: Long = 0L
     private var lastBubbleIsDynamic: Boolean = false
     private var activeNavTab: String = "home"
+    private var lastDiscoverCols: Int = 0
     private var msgUnreadBadgeCount: Int = 0
     private var messagesDirty: Boolean = false
     private lateinit var messagesController: ChildMessagesTabController
@@ -480,9 +481,14 @@ class MainActivity : AppCompatActivity() {
         ResponsiveUi.applyCenteredMaxWidth(
             this,
             binding.discoverSection,
-            if (m.isDesktopSplit) 920 else if (m.isTablet) 680 else 1200,
+            if (m.isDesktopSplit) 1140 else if (m.isTablet) 820 else 1200,
             horizontalReserveDp = 28
         )
+        val nextCols = ResponsiveUi.discoverColumns(m)
+        if (nextCols != lastDiscoverCols) {
+            lastDiscoverCols = nextCols
+            state?.let { renderDiscoverModules(it) }
+        }
     }
 
     private fun setupLoginUi() {
@@ -2142,74 +2148,121 @@ class MainActivity : AppCompatActivity() {
 
         val visibleMods = registry.filter { enabledIds.contains(it.id) }
         binding.tvDiscoverEmpty.visibility = if (visibleMods.isEmpty()) View.VISIBLE else View.GONE
-        visibleMods.forEach { mod ->
-            val card = LinearLayout(this).apply {
+        val metrics = ResponsiveUi.metrics(this)
+        val cols = ResponsiveUi.discoverColumns(metrics)
+        lastDiscoverCols = cols
+
+        val compact = cols <= 2 && !metrics.isTablet
+        val gap = dp(10)
+        var idx = 0
+        while (idx < visibleMods.size) {
+            val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(14), dp(14), dp(14))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(14).toFloat()
-                    setColor(mod.bgHex)
-                    setStroke(dp(1), mod.strokeHex)
-                }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(10) }
-                setOnClickListener { mod.onOpen() }
+                ).apply { bottomMargin = gap }
             }
-            card.addView(TextView(this).apply {
-                text = mod.icon
-                textSize = 26f
-                setPadding(0, 0, dp(12), 0)
-            })
-            val textCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val titleRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            titleRow.addView(TextView(this).apply {
-                text = mod.title
-                textSize = 16f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(0xFF233128.toInt())
-            })
-            if (mod.badge.isNotEmpty()) {
-                titleRow.addView(TextView(this).apply {
-                    text = mod.badge
-                    textSize = 11f
-                    setTypeface(null, Typeface.BOLD)
-                    setTextColor(mod.accentHex)
-                    setPadding(dp(8), dp(2), dp(8), dp(2))
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(99).toFloat()
-                        setColor(Color.WHITE)
+            for (c in 0 until cols) {
+                val itemIdx = idx + c
+                if (itemIdx < visibleMods.size) {
+                    val mod = visibleMods[itemIdx]
+                    val card = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        setPadding(dp(if (compact) 12 else 14), dp(12), dp(if (compact) 12 else 14), dp(12))
+                        background = GradientDrawable().apply {
+                            cornerRadius = dp(16).toFloat()
+                            setColor(mod.bgHex)
+                            setStroke(dp(1), mod.strokeHex)
+                        }
+                        layoutParams = LinearLayout.LayoutParams(
+                            0,
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            1f
+                        ).apply {
+                            if (c > 0) marginStart = gap / 2
+                            if (c < cols - 1) marginEnd = gap / 2
+                        }
+                        setOnClickListener { mod.onOpen() }
                     }
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { marginStart = dp(8) }
-                })
+
+                    val headerRow = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                    }
+                    headerRow.addView(TextView(this).apply {
+                        text = mod.icon
+                        textSize = if (compact) 23f else 26f
+                    })
+                    headerRow.addView(View(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+                    })
+                    if (mod.badge.isNotEmpty()) {
+                        headerRow.addView(TextView(this).apply {
+                            text = mod.badge
+                            textSize = 10f
+                            maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(mod.accentHex)
+                            setPadding(dp(7), dp(2), dp(7), dp(2))
+                            background = GradientDrawable().apply {
+                                cornerRadius = dp(99).toFloat()
+                                setColor(Color.WHITE)
+                            }
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { marginStart = dp(4) }
+                        })
+                    }
+                    card.addView(headerRow)
+
+                    card.addView(TextView(this).apply {
+                        text = mod.title
+                        textSize = if (compact) 14.5f else 15.5f
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(0xFF233128.toInt())
+                        setPadding(0, dp(8), 0, 0)
+                    })
+                    card.addView(TextView(this).apply {
+                        text = mod.subtitle
+                        textSize = if (compact) 11.5f else 12f
+                        maxLines = 2
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        setTextColor(0xFF6B6052.toInt())
+                        setPadding(0, dp(4), 0, dp(8))
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            0,
+                            1f
+                        )
+                    })
+                    card.addView(TextView(this).apply {
+                        text = "进入 →"
+                        textSize = 12f
+                        setTypeface(null, Typeface.BOLD)
+                        setTextColor(mod.accentHex)
+                        gravity = Gravity.END
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        )
+                    })
+                    row.addView(card)
+                } else {
+                    row.addView(View(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f).apply {
+                            if (c > 0) marginStart = gap / 2
+                            if (c < cols - 1) marginEnd = gap / 2
+                        }
+                    })
+                }
             }
-            textCol.addView(titleRow)
-            textCol.addView(TextView(this).apply {
-                text = mod.subtitle
-                textSize = 12.5f
-                setTextColor(0xFF6B6052.toInt())
-                setPadding(0, dp(4), 0, 0)
-            })
-            card.addView(textCol)
-            card.addView(TextView(this).apply {
-                text = "进入 →"
-                textSize = 13f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(mod.accentHex)
-                setPadding(dp(8), 0, 0, 0)
-            })
-            container.addView(card)
+            container.addView(row)
+            idx += cols
         }
     }
 

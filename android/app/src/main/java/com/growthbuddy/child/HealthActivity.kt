@@ -42,6 +42,7 @@ class HealthActivity : AppCompatActivity() {
     private var overview: HealthOverviewData? = null
     private var activeRange: String = "30d"
     private var activeChartMetric: String = "height"
+    private var showChartMode: Boolean = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,6 +55,16 @@ class HealthActivity : AppCompatActivity() {
         binding.btnHealthBack.setOnClickListener { finish() }
         binding.btnHealthRefresh.setOnClickListener { loadHealthOverview() }
         binding.btnHealthAdd.setOnClickListener { showRecordDialog(null) }
+        binding.btnHealthViewChart.setOnClickListener {
+            sound.playPat()
+            showChartMode = true
+            renderViewModeToggle()
+        }
+        binding.btnHealthViewRecords.setOnClickListener {
+            sound.playPat()
+            showChartMode = false
+            renderViewModeToggle()
+        }
         binding.healthSwipeRefresh.setColorSchemeColors(0xFF2F6B4F.toInt(), 0xFFE8913A.toInt())
         binding.healthSwipeRefresh.setOnRefreshListener { loadHealthOverview() }
 
@@ -97,6 +108,26 @@ class HealthActivity : AppCompatActivity() {
         }
     }
 
+    private fun renderViewModeToggle() {
+        val activeTint = android.content.res.ColorStateList.valueOf(0xFF2F6B4F.toInt())
+        val idleTint = android.content.res.ColorStateList.valueOf(Color.TRANSPARENT)
+        if (showChartMode) {
+            binding.btnHealthViewChart.backgroundTintList = activeTint
+            binding.btnHealthViewChart.setTextColor(Color.WHITE)
+            binding.btnHealthViewRecords.backgroundTintList = idleTint
+            binding.btnHealthViewRecords.setTextColor(0xFF5C5347.toInt())
+            binding.healthChartSection.visibility = View.VISIBLE
+            binding.healthRecordsSection.visibility = View.GONE
+        } else {
+            binding.btnHealthViewRecords.backgroundTintList = activeTint
+            binding.btnHealthViewRecords.setTextColor(Color.WHITE)
+            binding.btnHealthViewChart.backgroundTintList = idleTint
+            binding.btnHealthViewChart.setTextColor(0xFF5C5347.toInt())
+            binding.healthChartSection.visibility = View.GONE
+            binding.healthRecordsSection.visibility = View.VISIBLE
+        }
+    }
+
     private fun renderAll() {
         val ov = overview ?: return
         renderSummary(ov)
@@ -109,6 +140,7 @@ class HealthActivity : AppCompatActivity() {
         }
         binding.healthChartView.setData(activeChartMetric, chartPts)
         renderRecordsList(ov)
+        renderViewModeToggle()
     }
 
     private fun renderSummary(ov: HealthOverviewData) {
@@ -167,6 +199,7 @@ class HealthActivity : AppCompatActivity() {
             setOnClickListener {
                 sound.playPat()
                 activeChartMetric = metricKey
+                showChartMode = true
                 renderAll()
             }
         }
