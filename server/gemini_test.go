@@ -1177,17 +1177,6 @@ func TestPetChatBoundariesQuotasAndSafetyAlerts(t *testing.T) {
 	momTok := reg["token"].(string)
 	kidID := reg["firstChildId"].(string)
 
-	// 创建一个未完成任务，确认系统提示会引入今日待完成任务
-	st, _ = doJSON(t, ts, "POST", "/api/parent/tasks", momTok, map[string]any{
-		"label":    "整理书包",
-		"emoji":    "🎒",
-		"xp":       10,
-		"childIds": []string{kidID},
-	})
-	if st != 201 {
-		t.Fatalf("create task failed: %d", st)
-	}
-
 	st, kLogin := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{
 		"username": "bnd_kid", "password": "kid1234",
 	})
@@ -1207,7 +1196,7 @@ func TestPetChatBoundariesQuotasAndSafetyAlerts(t *testing.T) {
 		t.Fatalf("update child pet chat settings failed: %d %+v", st, updRes)
 	}
 
-	// 第 1 轮普通聊天：应携带防依恋规则与今日未完成任务提示，且 used_today=1
+	// 第 1 轮普通聊天：应携带防依恋规则与今日未完成默认任务提示，且 used_today=1
 	st, talk1 := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "今天下课好累呀"})
 	if st != 200 || talk1["ai_generated"] != true || int(talk1["used_today"].(float64)) != 1 || int(talk1["daily_limit"].(float64)) != 3 {
 		t.Fatalf("expected turn #1 used=1/3, got %d %+v", st, talk1)
@@ -1215,7 +1204,7 @@ func TestPetChatBoundariesQuotasAndSafetyAlerts(t *testing.T) {
 	mu.Lock()
 	body1 := capturedBodies[0]
 	mu.Unlock()
-	if !strings.Contains(body1, "虚拟陪伴小宠物") || !strings.Contains(body1, "爸爸妈妈") || !strings.Contains(body1, "整理书包") {
+	if !strings.Contains(body1, "虚拟陪伴小宠物") || !strings.Contains(body1, "爸爸妈妈") || !strings.Contains(body1, "完成学习块") {
 		t.Fatalf("expected anti-attachment & pending task guidance in system prompt, got: %s", body1)
 	}
 
