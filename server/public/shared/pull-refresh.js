@@ -2,7 +2,7 @@
   function hasScrolledAncestor(el) {
     var cur = el;
     while (cur && cur !== document.body && cur !== document.documentElement) {
-      if (cur.classList && (cur.classList.contains("modal") || cur.classList.contains("modal-card") || cur.classList.contains("chat-scroll-box"))) return true;
+      if (cur.classList && (cur.classList.contains("modal") || cur.classList.contains("modal-card") || cur.classList.contains("modal-backdrop") || cur.classList.contains("chat-scroll-box"))) return true;
       var tag = cur.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
       if (cur.scrollTop && cur.scrollTop > 2) return true;
