@@ -65,11 +65,23 @@
   .hlth-tabs button:hover{color:var(--ink);transform:none}
   .hlth-tabs button.on{background:#fff;color:var(--accent);box-shadow:0 1px 4px rgba(43,38,32,.08)}
   .hlth-more-wrap{position:relative;display:inline-block}
+  .hlth-drop-btn{
+    display:inline-flex;align-items:center;justify-content:space-between;gap:7px;
+    border:1px solid var(--hair-2);background:#fdfcfa;color:var(--ink);
+    border-radius:10px;padding:6px 11px;font-size:12.5px;font-weight:600;
+    line-height:1.35;box-shadow:0 1px 2px rgba(58,47,34,.04);white-space:nowrap;
+  }
+  .hlth-drop-btn:hover:not(:disabled){border-color:var(--accent);color:var(--accent);background:#fff;transform:none}
+  .hlth-drop-btn.open{border-color:var(--accent);color:var(--accent);background:#fff;box-shadow:0 0 0 3px rgba(47,107,79,.10)}
+  .hlth-drop-caret{font-size:11px;color:var(--muted);transition:transform .16s ease;flex:none}
+  .hlth-drop-btn.open .hlth-drop-caret{transform:rotate(180deg);color:var(--accent)}
   .hlth-more-menu{
-    position:absolute;right:0;top:calc(100% + 6px);min-width:168px;z-index:30;
+    position:absolute;right:0;top:calc(100% + 6px);min-width:168px;max-width:min(280px,calc(100vw - 32px));
+    max-height:280px;overflow-y:auto;z-index:35;
     background:#fff;border:1px solid var(--hair-2);border-radius:12px;padding:6px;
     box-shadow:0 10px 28px rgba(43,38,32,.14);display:none;flex-direction:column;gap:3px;
   }
+  .hlth-more-menu.align-left{left:0;right:auto}
   .hlth-more-menu.show{display:flex}
   .hlth-more-menu button{
     width:100%;text-align:left;border:none;background:transparent;border-radius:8px;
@@ -77,6 +89,9 @@
     display:flex;align-items:center;gap:8px;
   }
   .hlth-more-menu button:hover:not(:disabled){background:#f5f0e6;color:var(--accent);transform:none}
+  .hlth-more-menu button.active{background:#eaf5ee;color:var(--accent);font-weight:700}
+  .hlth-more-menu button .opt-chk{margin-left:auto;font-size:12px;color:var(--accent);opacity:0;flex:none}
+  .hlth-more-menu button.active .opt-chk{opacity:1}
   .hlth-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .person-card{
     background:#fdfbf7;border:1px solid var(--hair);border-radius:14px;
@@ -723,10 +738,16 @@
         <div class="panel-head" style="justify-content:space-between;gap:8px">
           <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
             <h2>❤️ 健康记录</h2>
-            <select id="hlthMemberSelect" style="min-width:155px"></select>
+            <div class="hlth-more-wrap" id="hlthMemberDropWrap">
+              <select id="hlthMemberSelect" aria-label="选择成员" style="display:none"></select>
+              <button type="button" class="hlth-drop-btn" id="btnHlthMemberDrop" style="min-width:132px">
+                <span class="hlth-drop-lbl">👤 本人</span><span class="hlth-drop-caret">▾</span>
+              </button>
+              <div class="hlth-more-menu align-left" id="hlthMemberMenu"></div>
+            </div>
           </div>
           <div class="hlth-more-wrap">
-            <button type="button" class="sm" id="btnHealthMore">⋯ 更多 ▾</button>
+            <button type="button" class="hlth-drop-btn" id="btnHealthMore"><span class="hlth-drop-lbl">⋯ 更多</span><span class="hlth-drop-caret">▾</span></button>
             <div class="hlth-more-menu" id="hlthMoreMenu">
               <div id="hlthMoreQuickAdds"></div>
               <div style="height:1px;background:var(--hair);margin:3px 2px"></div>
@@ -753,13 +774,25 @@
             <button type="button" data-hview="records">🗒️ 明细</button>
           </div>
           <div class="hlth-filters">
-            <select id="hlthDataSelect" aria-label="数据内容"></select>
-            <select id="hlthRangeSelect" aria-label="时间范围">
-              <option value="30d">近 30 天</option>
-              <option value="90d">近 90 天</option>
-              <option value="365d">近 1 年</option>
-              <option value="all">全部记录</option>
-            </select>
+            <div class="hlth-more-wrap" id="hlthDataDropWrap">
+              <select id="hlthDataSelect" aria-label="数据内容" style="display:none"></select>
+              <button type="button" class="hlth-drop-btn" id="btnHlthDataDrop">
+                <span class="hlth-drop-lbl">📏 身高</span><span class="hlth-drop-caret">▾</span>
+              </button>
+              <div class="hlth-more-menu align-left" id="hlthDataMenu"></div>
+            </div>
+            <div class="hlth-more-wrap" id="hlthRangeDropWrap">
+              <select id="hlthRangeSelect" aria-label="时间范围" style="display:none">
+                <option value="30d">近 30 天</option>
+                <option value="90d">近 90 天</option>
+                <option value="365d">近 1 年</option>
+                <option value="all">全部记录</option>
+              </select>
+              <button type="button" class="hlth-drop-btn" id="btnHlthRangeDrop">
+                <span class="hlth-drop-lbl">🗓️ 近 30 天</span><span class="hlth-drop-caret">▾</span>
+              </button>
+              <div class="hlth-more-menu" id="hlthRangeMenu"></div>
+            </div>
           </div>
         </div>
         <div id="hlthChartPane">
@@ -5020,6 +5053,7 @@
     });
     var selKey=(sel.member_type&&sel.id)?(sel.member_type+":"+sel.id):prevVal;
     if(selKey) mSel.value=selKey;
+    if(typeof syncHlthMemberMenu==="function") syncHlthMemberMenu();
 
     var isChart=(hlthState.viewMode!=="records");
     document.querySelectorAll("#hlthViewModeTabs [data-hview]").forEach(function(btn){
@@ -5029,6 +5063,7 @@
     $id("hlthRecordsPane").style.display=isChart?"none":"block";
 
     $id("hlthRangeSelect").value=hlthState.range||"30d";
+    if(typeof syncHlthRangeMenu==="function") syncHlthRangeMenu();
 
     // 简化概览卡片：仅展示该成员开放指标与有效 BMI，去除冗余提示语
     var sg=$id("hlthSummaryGrid");sg.innerHTML="";
@@ -5055,7 +5090,7 @@
         qb.style.opacity=sel.can_edit?"1":"0.45";
         qb.textContent=meta.icon+" 记录"+meta.label;
         qb.addEventListener("click",function(){
-          $id("hlthMoreMenu").classList.remove("show");
+          closeAllHealthMenus();
           openHealthModal(null, k);
         });
         qaBox.appendChild(qb);
@@ -5105,6 +5140,7 @@
         dSel.appendChild(o);
       });
       dSel.value=hlthState.chartMetric;
+      if(typeof syncHlthDataMenu==="function") syncHlthDataMenu();
       renderHealthSvgChart(ov, hlthState.chartMetric);
     }else{
       var allOpt=document.createElement("option");
@@ -5119,6 +5155,7 @@
       var validList=["all"].concat(allowed);
       if(validList.indexOf(hlthState.listFilter)<0) hlthState.listFilter="all";
       dSel.value=hlthState.listFilter;
+      if(typeof syncHlthDataMenu==="function") syncHlthDataMenu();
     }
 
     // 明细列表
@@ -5328,14 +5365,94 @@
     };
     rdr.readAsDataURL(f);
   });
+  function closeAllHealthMenus(exceptMenuId){
+    [
+      ["hlthMoreMenu","btnHealthMore"],
+      ["hlthMemberMenu","btnHlthMemberDrop"],
+      ["hlthDataMenu","btnHlthDataDrop"],
+      ["hlthRangeMenu","btnHlthRangeDrop"]
+    ].forEach(function(pair){
+      if(exceptMenuId&&pair[0]===exceptMenuId) return;
+      var m=$id(pair[0]), b=$id(pair[1]);
+      if(m) m.classList.remove("show");
+      if(b) b.classList.remove("open");
+    });
+  }
+  function positionHealthMenu(menu, preferLeft){
+    if(!menu) return;
+    menu.classList.toggle("align-left", !!preferLeft);
+    var rect=menu.getBoundingClientRect();
+    var vw=window.innerWidth||document.documentElement.clientWidth||360;
+    if(rect.right>vw-10){
+      menu.classList.remove("align-left");
+    }else if(rect.left<10){
+      menu.classList.add("align-left");
+    }
+  }
+  function bindHealthMenuDropdown(selectId, btnId, menuId, opts){
+    opts=opts||{};
+    var sel=$id(selectId), btn=$id(btnId), menu=$id(menuId);
+    function sync(){
+      if(!sel||!btn||!menu) return;
+      menu.innerHTML="";
+      var curVal=sel.value;
+      var curLabel=opts.fallbackLabel||"请选择";
+      Array.prototype.slice.call(sel.options||[]).forEach(function(op){
+        var isActive=(op.value===curVal);
+        if(isActive) curLabel=op.textContent||op.value;
+        var item=document.createElement("button");
+        item.type="button";
+        if(isActive) item.classList.add("active");
+        item.innerHTML='<span>'+GBArt.esc((opts.itemPrefix||"")+(op.textContent||op.value))+'</span><span class="opt-chk">✓</span>';
+        item.addEventListener("click",function(e){
+          e.stopPropagation();
+          closeAllHealthMenus();
+          if(sel.value!==op.value){
+            sel.value=op.value;
+            sel.dispatchEvent(new Event("change"));
+          }else{
+            sync();
+          }
+        });
+        menu.appendChild(item);
+      });
+      var lbl=btn.querySelector(".hlth-drop-lbl");
+      if(lbl) lbl.textContent=(opts.btnPrefix||"")+curLabel;
+    }
+    if(btn&&menu){
+      btn.addEventListener("click",function(e){
+        e.stopPropagation();
+        var willOpen=!menu.classList.contains("show");
+        closeAllHealthMenus(willOpen?menuId:null);
+        if(willOpen){
+          sync();
+          menu.classList.add("show");
+          btn.classList.add("open");
+          positionHealthMenu(menu, opts.preferLeft);
+        }
+      });
+    }
+    sync();
+    return sync;
+  }
+  var syncHlthMemberMenu=bindHealthMenuDropdown("hlthMemberSelect","btnHlthMemberDrop","hlthMemberMenu",{preferLeft:true,fallbackLabel:"👤 本人"});
+  var syncHlthDataMenu=bindHealthMenuDropdown("hlthDataSelect","btnHlthDataDrop","hlthDataMenu",{preferLeft:true,fallbackLabel:"📏 身高"});
+  var syncHlthRangeMenu=bindHealthMenuDropdown("hlthRangeSelect","btnHlthRangeDrop","hlthRangeMenu",{preferLeft:false,btnPrefix:"🗓️ ",itemPrefix:"🗓️ ",fallbackLabel:"近 30 天"});
+
   $id("btnHealthMore").addEventListener("click",function(e){
     e.stopPropagation();
-    $id("hlthMoreMenu").classList.toggle("show");
+    var m=$id("hlthMoreMenu"), b=this;
+    var willOpen=!m.classList.contains("show");
+    closeAllHealthMenus(willOpen?"hlthMoreMenu":null);
+    if(willOpen){
+      m.classList.add("show");
+      b.classList.add("open");
+      positionHealthMenu(m, false);
+    }
   });
   document.addEventListener("click",function(e){
-    var m=$id("hlthMoreMenu");
-    if(m&&m.classList.contains("show")&&!m.parentNode.contains(e.target)){
-      m.classList.remove("show");
+    if(!e.target||!e.target.closest||!e.target.closest(".hlth-more-wrap")){
+      closeAllHealthMenus();
     }
   });
   $id("btnCancelHealthRecord").addEventListener("click",function(){$id("healthRecordModal").classList.remove("show");});
@@ -5406,7 +5523,7 @@
   });
   $id("btnCloseHlthAi").addEventListener("click",function(){$id("hlthAiBox").style.display="none";});
   $id("btnHealthAiSummary").addEventListener("click",async function(){
-    $id("hlthMoreMenu").classList.remove("show");
+    closeAllHealthMenus();
     if(!hlthState.overview||!hlthState.overview.selected_member)return;
     var btn=this;btn.disabled=true;btn.textContent="✨ 生成中...";
     try{
@@ -5421,7 +5538,7 @@
     finally{btn.disabled=false;btn.textContent="✨ AI 健康小结";}
   });
   $id("btnHealthClinicSummary").addEventListener("click",function(){
-    $id("hlthMoreMenu").classList.remove("show");
+    closeAllHealthMenus();
     var ov=hlthState.overview;if(!ov||!ov.selected_member)return;
     var sel=ov.selected_member;
     var lines=["【家庭健康就医速览】","成员："+sel.name+(sel.member_type==="child"?("（"+sel.age+"岁儿童）"):""),"时间范围："+({ "30d":"近30天","90d":"近90天","365d":"近1年","all":"全部记录"}[ov.range]||ov.range)];
