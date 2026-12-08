@@ -1824,3 +1824,82 @@ func TestFamilyHealthRecordsPermissionsBmiAndMetricsConfig(t *testing.T) {
 		t.Fatalf("expected health ai-summary response with disclaimer, got %d %+v", st, aiSum)
 	}
 }
+
+func TestDiscoverModulesLegacyHealthBackfillMigration(t *testing.T) {
+	ts, stStore, _ := newTestServer(t)
+
+	_, fam := doJSON(t, ts, "POST", "/api/auth/register", "", map[string]any{
+		"familyName": "发现页升级之家", "parentName": "爸爸", "username": "legacy_dad", "password": "pass1234",
+	})
+	dadTok := fam["token"].(string)
+
+	st1, kLegacyRes := doJSON(t, ts, "POST", "/api/parent/children", dadTok, map[string]any{
+		"name": "乐乐", "username": "legacy_kid_a", "password": "pass1234",
+	})
+	st2, kEmptyRes := doJSON(t, ts, "POST", "/api/parent/children", dadTok, map[string]any{
+		"name": "朵朵", "username": "legacy_kid_b", "password": "pass1234",
+	})
+	if st1 != 201 || st2 != 201 {
+		t.Fatalf("create children failed: %d %d", st1, st2)
+	}
+	kidLegacyID := kLegacyRes["child"].(map[string]any)["id"].(string)
+	kidEmptyID := kEmptyRes["child"].(map[string]any)["id"].(string)
+
+	// 模拟老版本升级前场景：尚未记录迁移标记，乐乐保存过不含 health 的 6 模块，朵朵被家长清空为 []
+	if err := stStore.db.WithTx(func(tx *Tx) error {
+		if _, err := tx.Exec("DELETE FROM system_settings WHERE key = 'migrated_discover_health_v1'"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE children SET discover_modules = '["focus","adventure","dex","rope_jump","timetable","challenges"]' WHERE id = ?`, kidLegacyID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`UPDATE children SET discover_modules = '[]' WHERE id = ?`, kidEmptyID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed legacy state failed: %v", err)
+	}
+
+	if err := stStore.initSchema(); err != nil {
+		t.Fatalf("re-run initSchema migration failed: %v", err)
+	}
+
+	_, kl := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{"username": "legacy_kid_a", "password": "pass1234"})
+	kidLegacyTok := kl["token"].(string)
+	_, ke := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{"username": "legacy_kid_b", "password": "pass1234"})
+	kidEmptyTok := ke["token"].(string)
+
+	today := time.Now().In(time.FixedZone("CST", 8*3600)).Format("2006-01-02")
+	_, stA := doJSON(t, ts, "GET", "/api/child/state?date="+today, kidLegacyTok, nil)
+	modsA := stA["child"].(map[string]any)["discover_modules"].([]any)
+	hasHealthA := false
+	for _, m := range modsA {
+		if m == "health" {
+			hasHealthA = true
+		}
+	}
+	if !hasHealthA || len(modsA) != 7 {
+		t.Fatalf("expected legacy child to receive health module backfill, got %+v", modsA)
+	}
+
+	_, stB := doJSON(t, ts, "GET", "/api/child/state?date="+today, kidEmptyTok, nil)
+	modsB := stB["child"].(map[string]any)["discover_modules"].([]any)
+	if len(modsB) != 0 {
+		t.Fatalf("expected explicitly cleared [] discover_modules to remain empty, got %+v", modsB)
+	}
+
+	// 迁移完成后，若家长之后主动关闭 health 并重启服务，不应再被强制恢复
+	stPatch, _ := doJSON(t, ts, "PATCH", "/api/parent/children/"+kidLegacyID, dadTok, map[string]any{
+		"discover_modules": []string{"focus", "dex"},
+	})
+	if stPatch != 200 {
+		t.Fatalf("parent disable health failed: %d", stPatch)
+	}
+	if err := stStore.initSchema(); err != nil {
+		t.Fatalf("second initSchema failed: %v", err)
+	}
+	_, stA2 := doJSON(t, ts, "GET", "/api/child/state?date="+today, kidLegacyTok, nil)
+	modsA2 := stA2["child"].(map[string]any)["discover_modules"].([]any)
+	if len(modsA2) != 2 || modsA2[0] != "focus" || modsA2[1] != "dex" {
+		t.Fatalf("expected manual parent toggle without health to persist across restarts, got %+v", modsA2)
+	}
+}

@@ -683,6 +683,9 @@ func (s *Store) initSchema() error {
 		if err := s.migrateChildPetsLocked(tx); err != nil {
 			return err
 		}
+		if err := s.migrateDiscoverHealthLocked(tx); err != nil {
+			return err
+		}
 		var count int
 		_ = tx.QueryRow("SELECT COUNT(*) FROM admins", func(r SQLiteRow) error {
 			count = r.Int(0)
@@ -951,6 +954,61 @@ func (s *Store) migrateChildPetsLocked(tx *Tx) error {
 		}
 	}
 	return nil
+}
+
+// migrateDiscoverHealthLocked 仅在升级到包含健康模块后的首次启动时，
+// 为历史库中已保存过旧版 discover_modules（非空且非主动清空 []）的孩子自动补齐 "health"。
+func (s *Store) migrateDiscoverHealthLocked(tx *Tx) error {
+	var done string
+	_ = tx.QueryRow("SELECT value FROM system_settings WHERE key = 'migrated_discover_health_v1'", func(r SQLiteRow) error {
+		done = strings.TrimSpace(r.String(0))
+		return nil
+	})
+	if done == "1" {
+		return nil
+	}
+
+	type kidModUpdate struct {
+		id  string
+		raw string
+	}
+	updates := make([]kidModUpdate, 0)
+	if err := tx.Query("SELECT id, COALESCE(discover_modules, '') FROM children", func(r SQLiteRow) error {
+		trimmed := strings.TrimSpace(r.String(1))
+		if trimmed == "" {
+			return nil
+		}
+		mods := parseDiscoverModulesJSON(trimmed)
+		if len(mods) == 0 {
+			return nil
+		}
+		for _, m := range mods {
+			if m == "health" {
+				return nil
+			}
+		}
+		mods = append(mods, "health")
+		updates = append(updates, kidModUpdate{
+			id:  r.String(0),
+			raw: encodeDiscoverModulesJSON(mods),
+		})
+		return nil
+	}); err != nil {
+		return err
+	}
+
+	for _, u := range updates {
+		if _, err := tx.Exec("UPDATE children SET discover_modules = ? WHERE id = ?", u.raw, u.id); err != nil {
+			return err
+		}
+	}
+
+	_, err := tx.Exec(
+		`INSERT INTO system_settings (key, value, updated_at) VALUES ('migrated_discover_health_v1', '1', ?)
+		 ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at`,
+		nowMs(),
+	)
+	return err
 }
 
 func (s *Store) listChildPetsLocked(tx *Tx, familyID, childID, childName string) ([]ChildPetDTO, *ChildPetDTO) {
