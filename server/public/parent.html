@@ -36,11 +36,48 @@
   .child-filter-bar button.on{background:var(--accent);border-color:var(--accent);color:#fff}
 
   .task-item{
-    display:flex;align-items:center;justify-content:space-between;gap:10px;
+    display:flex;align-items:center;justify-content:space-between;gap:8px 12px;
     padding:10px 0;border-bottom:1px solid var(--hair);flex-wrap:wrap;
   }
   .task-item:last-child{border-bottom:none}
-  .task-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1}
+  .task-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1 1 250px;min-width:0}
+  .task-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;margin-left:auto;flex:0 0 auto;max-width:100%}
+  .task-actions button,.task-actions span{white-space:nowrap}
+  select,.field select{
+    appearance:none;-webkit-appearance:none;
+    background-color:#fffdf9;
+    background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath fill='%236b6052' d='M2.4 4.2L6 7.8l3.6-3.6.8.8L6 9.4 1.6 5z'/%3E%3C/svg%3E");
+    background-repeat:no-repeat;background-position:right 10px center;background-size:12px;
+    border:1px solid #dbd1c1;border-radius:10px;
+    padding:7px 30px 7px 11px;font-size:13px;font-weight:500;color:var(--ink);font-family:var(--sans);
+    box-shadow:0 1px 2px rgba(58,47,34,.04);cursor:pointer;
+    transition:border-color .16s ease,box-shadow .16s ease,background-color .16s ease;
+  }
+  select:hover{border-color:#9fc0ad;background-color:#fff}
+  select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(47,107,79,.12)}
+  .hlth-tabs{
+    display:inline-flex;background:#f1ece2;padding:3px;border-radius:11px;gap:2px;
+  }
+  .hlth-tabs button{
+    border:none;background:transparent;color:var(--muted);padding:6px 13px;border-radius:8px;
+    font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap;box-shadow:none;
+  }
+  .hlth-tabs button:hover{color:var(--ink);transform:none}
+  .hlth-tabs button.on{background:#fff;color:var(--accent);box-shadow:0 1px 4px rgba(43,38,32,.08)}
+  .hlth-more-wrap{position:relative;display:inline-block}
+  .hlth-more-menu{
+    position:absolute;right:0;top:calc(100% + 6px);min-width:168px;z-index:30;
+    background:#fff;border:1px solid var(--hair-2);border-radius:12px;padding:6px;
+    box-shadow:0 10px 28px rgba(43,38,32,.14);display:none;flex-direction:column;gap:3px;
+  }
+  .hlth-more-menu.show{display:flex}
+  .hlth-more-menu button{
+    width:100%;text-align:left;border:none;background:transparent;border-radius:8px;
+    padding:8px 10px;font-size:13px;font-weight:500;color:var(--ink);
+    display:flex;align-items:center;gap:8px;
+  }
+  .hlth-more-menu button:hover:not(:disabled){background:#f5f0e6;color:var(--accent);transform:none}
+  .hlth-filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   .person-card{
     background:#fdfbf7;border:1px solid var(--hair);border-radius:14px;
     padding:12px 14px;margin-bottom:10px;display:flex;flex-direction:column;gap:10px;
@@ -680,69 +717,56 @@
       </div>
     </section>
 
-    <!-- 3.5 全家健康记录（趋势折线图 + BMI + 就医速览） -->
+    <!-- 3.5 全家健康记录（成员下拉 + 简洁概览 + Tab切换折线图/明细） -->
     <section id="tab-health" style="display:none">
       <div class="panel">
-        <div class="panel-head" style="flex-wrap:wrap;gap:8px;justify-content:space-between">
-          <div>
-            <h2>❤️ 家庭健康记录</h2>
-            <div id="hlthRoleBanner" style="font-size:12px;color:var(--muted);margin-top:2px">记录全家人的身高、体重、BMI、体温、视力、血压与血糖变化</div>
+        <div class="panel-head" style="justify-content:space-between;gap:8px">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+            <h2>❤️ 健康记录</h2>
+            <select id="hlthMemberSelect" style="min-width:155px"></select>
           </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <button type="button" class="sm" id="btnHealthClinicSummary">🩺 就医速览</button>
-            <button type="button" class="sm amber" id="btnHealthAiSummary">✨ AI 健康小结</button>
-            <button type="button" class="sm primary" id="btnOpenAddHealthModal">➕ 记录健康数据</button>
-          </div>
-        </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-          <label for="hlthMemberSelect" style="font-size:13px;font-weight:600;color:var(--ink);margin:0">👤 成员：</label>
-          <select id="hlthMemberSelect" style="width:auto;min-width:170px;padding:6px 10px;font-size:13px"></select>
-          <span id="hlthMemberPermNote" style="font-size:12px;color:var(--muted)"></span>
-        </div>
-        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px">
-          <div id="hlthRangeTabs" class="quick-chips" style="margin:0">
-            <button type="button" class="qchip on" data-hrange="30d">近30天</button>
-            <button type="button" class="qchip" data-hrange="90d">近90天</button>
-            <button type="button" class="qchip" data-hrange="365d">近1年</button>
-            <button type="button" class="qchip" data-hrange="all">全部记录</button>
+          <div class="hlth-more-wrap">
+            <button type="button" class="sm" id="btnHealthMore">⋯ 更多 ▾</button>
+            <div class="hlth-more-menu" id="hlthMoreMenu">
+              <button type="button" id="btnOpenAddHealthModal">➕ 记录健康数据</button>
+              <button type="button" id="btnHealthAiSummary">✨ AI 健康小结</button>
+              <button type="button" id="btnHealthClinicSummary">🩺 就医速览</button>
+            </div>
           </div>
         </div>
         <div id="hlthAiBox" style="display:none;background:#f4faf6;border:1px solid #cbe3d3;border-radius:12px;padding:10px 12px;margin-bottom:12px">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
-            <strong style="font-size:13px;color:var(--accent)">✨ AI 健康记录趋势小结</strong>
+            <strong style="font-size:13px;color:var(--accent)">✨ AI 健康趋势小结</strong>
             <button type="button" class="sm" id="btnCloseHlthAi">收起</button>
           </div>
           <div id="hlthAiBody" style="font-size:13px;line-height:1.65;color:var(--ink);white-space:pre-wrap"></div>
           <div id="hlthAiDisclaimer" style="font-size:11.5px;color:#8a6b2d;margin-top:6px;padding-top:6px;border-top:1px dashed #d3e5d9"></div>
         </div>
-        <div id="hlthSummaryGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:8px"></div>
+        <div id="hlthSummaryGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:8px"></div>
       </div>
 
       <div class="panel">
-        <div class="panel-head" style="flex-wrap:wrap;gap:8px;justify-content:space-between">
-          <div id="hlthViewModeTabs" class="child-filter-bar" style="margin:0">
-            <button type="button" class="sm on" data-hview="chart">📈 指标趋势折线图</button>
-            <button type="button" class="sm" data-hview="records">🗒️ 测量记录明细</button>
+        <div class="panel-head" style="justify-content:space-between;gap:10px">
+          <div id="hlthViewModeTabs" class="hlth-tabs">
+            <button type="button" class="on" data-hview="chart">📈 折线图</button>
+            <button type="button" data-hview="records">🗒️ 明细</button>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <span id="hlthChartHint" style="font-size:12px;color:var(--muted)"></span>
-            <select id="hlthListFilter" style="display:none;width:auto;min-width:140px;padding:5px 10px;font-size:12.5px">
-              <option value="all">全部指标</option>
-              <option value="height">📏 身高</option>
-              <option value="weight">⚖️ 体重</option>
-              <option value="temperature">🌡️ 体温</option>
-              <option value="blood_pressure">💓 血压</option>
-              <option value="blood_sugar">🩸 血糖</option>
-              <option value="vision">👀 视力</option>
+          <div class="hlth-filters">
+            <select id="hlthDataSelect" aria-label="数据内容"></select>
+            <select id="hlthRangeSelect" aria-label="时间范围">
+              <option value="30d">近 30 天</option>
+              <option value="90d">近 90 天</option>
+              <option value="365d">近 1 年</option>
+              <option value="all">全部记录</option>
             </select>
           </div>
         </div>
         <div id="hlthChartPane">
-          <div id="hlthChartMetricTabs" class="child-filter-bar" style="margin-bottom:10px"></div>
           <div id="hlthTrendWrap" style="background:#fcfaf5;border:1px solid var(--hair);border-radius:12px;padding:10px;overflow-x:auto">
             <svg id="hlthTrendSvg" viewBox="0 0 640 220" style="width:100%;min-width:340px;height:220px;display:block"></svg>
-            <div id="hlthTrendEmpty" style="display:none;text-align:center;color:var(--muted);font-size:13px;padding:28px 10px">该时间范围内暂无此指标数据，点击右上角「➕ 记录健康数据」开始第一笔记录吧~</div>
+            <div id="hlthTrendEmpty" style="display:none;text-align:center;color:var(--muted);font-size:13px;padding:28px 10px">该范围内暂无数据，点右上角「⋯ 更多」记录~</div>
           </div>
+          <div id="hlthChartHint" style="font-size:11.5px;color:var(--muted);margin-top:6px;text-align:right"></div>
         </div>
         <div id="hlthRecordsPane" style="display:none">
           <div id="hlthRecordsList"></div>
@@ -1129,13 +1153,25 @@
       <input id="kaMaxGroups" type="number" min="0" max="20" step="1" value="3">
     </div>
     <div class="field" style="margin-top:8px;padding:10px;border:1px solid var(--hair);border-radius:10px;background:#fafcfb">
-      <label style="display:flex;align-items:center;gap:6px;margin-bottom:6px;cursor:pointer">
+      <label style="display:flex;align-items:center;gap:6px;margin-bottom:8px;cursor:pointer">
         <input id="kaPetChatEnabled" type="checkbox" checked style="width:auto">
-        <span>🐾 允许宠物AI对话（引导向爸妈倾诉与自主打卡）</span>
+        <span>🐾 允许宠物对话（对话中自然引导打卡与和爸妈倾诉）</span>
       </label>
-      <div style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)">
-        <span>每日次数上限（3~50次，达限后宠物自动休息）：</span>
-        <input id="kaPetChatLimit" type="number" min="3" max="50" step="1" value="15" style="width:76px">
+      <div class="row2" style="gap:8px">
+        <div class="field" style="margin:0">
+          <label>🌙 晚间休息时间</label>
+          <select id="kaPetSleepStart">
+            <option value="20:30">20:30 起休眠</option>
+            <option value="21:00">21:00 起休眠（推荐）</option>
+            <option value="21:30">21:30 起休眠</option>
+            <option value="22:00">22:00 起休眠</option>
+            <option value="off">不限时间段</option>
+          </select>
+        </div>
+        <div class="field" style="margin:0">
+          <label>📋 连聊几轮高频引打卡</label>
+          <input id="kaPetNudgeAfter" type="number" min="2" max="20" step="1" value="4">
+        </div>
       </div>
     </div>
     <div style="display:flex;gap:8px;margin-top:12px">
@@ -2507,8 +2543,8 @@
           var curCnt=taskCntMap[t.id]||0;
           var isDone=!!doneSet[t.id]||(curCnt>=maxP);
           var st=isDone
-            ?('<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span style="color:var(--accent);font-size:12px;font-weight:600">✓ 今日已完成'+(maxP>1?' ('+curCnt+'/'+maxP+')':'')+'</span>'+phBtn+'<button type="button" class="sm parent-undo-btn">↩ 取消打卡</button></div>')
-            :('<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">'+(curCnt>0?'<span style="color:var(--accent);font-size:12px;font-weight:600">已打卡 '+curCnt+'/'+maxP+'</span>'+phBtn+'<button type="button" class="sm parent-undo-btn">↩ 撤回上次</button>':'')+'<button type="button" class="primary sm parent-checkin-btn">✅ 帮TA打卡</button></div>');
+            ?('<div class="task-actions"><span style="color:var(--accent);font-size:12px;font-weight:600">✓ 已完成'+(maxP>1?' '+curCnt+'/'+maxP:'')+'</span>'+phBtn+'<button type="button" class="sm parent-undo-btn">↩ 取消打卡</button></div>')
+            :('<div class="task-actions">'+(curCnt>0?'<span style="color:var(--accent);font-size:12px;font-weight:600">已打卡 '+curCnt+'/'+maxP+'</span>'+phBtn+'<button type="button" class="sm parent-undo-btn">↩ 撤回上次</button>':'')+'<button type="button" class="primary sm parent-checkin-btn">✅ 帮TA打卡</button></div>');
           row.innerHTML='<div class="task-meta">'+taskIconHtml(t)+'<strong>'+GBArt.esc(t.label)+'</strong><span style="color:var(--amber);font-weight:600">+'+t.pts+'</span>'+ropeBadgeHtml(t)+repeatBadgeHtml(t)+tag+'</div>'+st;
           var tpb=row.querySelector(".task-photo-btn");
           if(tpb&&pLog){
@@ -2956,7 +2992,8 @@
     });
     $id("kaMaxGroups").value=String(typeof c.max_owned_groups==="number"?c.max_owned_groups:3);
     $id("kaPetChatEnabled").checked=(c.pet_chat_enabled!==false);
-    $id("kaPetChatLimit").value=String(typeof c.pet_chat_daily_limit==="number"&&c.pet_chat_daily_limit>=3?c.pet_chat_daily_limit:15);
+    $id("kaPetSleepStart").value=c.pet_chat_sleep_start||"21:00";
+    $id("kaPetNudgeAfter").value=String(typeof c.pet_chat_nudge_after==="number"&&c.pet_chat_nudge_after>=2?c.pet_chat_nudge_after:4);
     $id("kaMsg").textContent="";
     $id("kidAuthModal").classList.add("show");
   }
@@ -2975,9 +3012,9 @@
       var rawMax=parseInt($id("kaMaxGroups").value,10);
       if(isNaN(rawMax)) rawMax=3;
       rawMax=Math.max(0,Math.min(20,rawMax));
-      var rawPetLimit=parseInt($id("kaPetChatLimit").value,10);
-      if(isNaN(rawPetLimit)) rawPetLimit=15;
-      rawPetLimit=Math.max(3,Math.min(50,rawPetLimit));
+      var rawNudge=parseInt($id("kaPetNudgeAfter").value,10);
+      if(isNaN(rawNudge)) rawNudge=4;
+      rawNudge=Math.max(2,Math.min(20,rawNudge));
       var payload={
         username:$id("kaUser").value.trim(),
         age:parseInt($id("kaAge").value,10)||7,
@@ -2986,7 +3023,8 @@
         health_metrics:hMetrics,
         max_owned_groups:rawMax,
         pet_chat_enabled:!!$id("kaPetChatEnabled").checked,
-        pet_chat_daily_limit:rawPetLimit
+        pet_chat_sleep_start:$id("kaPetSleepStart").value||"21:00",
+        pet_chat_nudge_after:rawNudge
       };
       var pw=$id("kaPass").value;
       if(pw!=="") payload.password=pw;
@@ -3262,7 +3300,8 @@
         if(c.health_metrics.indexOf("blood_sugar")>=0) hmExtra.push("血糖");
       }
       var hmTag=hmExtra.length?("❤️ 开放"+hmExtra.join("/")):"❤️ 常规健康项";
-      var petChatTag=c.pet_chat_enabled===false?"🐾 宠物对话暂停":("🐾 对话 "+(c.pet_chat_used_today||0)+"/"+(c.pet_chat_daily_limit||15));
+      var sleepTxt=(c.pet_chat_sleep_start==="off")?"不限时段":((c.pet_chat_sleep_start||"21:00")+"休眠");
+      var petChatTag=c.pet_chat_enabled===false?"🐾 宠物对话暂停":("🐾 "+sleepTxt+" · "+(c.pet_chat_nudge_after||4)+"轮引打卡");
       var row=createPersonCard({
         avatarHtml:GBArt.avatarHtml(c.avatar_idx,c.avatar_url,40),
         name:c.name,
@@ -4962,11 +5001,7 @@
   function renderHealthTab(){
     var ov=hlthState.overview;
     if(!ov)return;
-    var isEditor=(ov.current_role==="editor");
     var sel=ov.selected_member||{};
-    $id("hlthRoleBanner").innerHTML=isEditor
-      ?'<span style="color:#2f6b4f;font-weight:600">👑 可编辑管理员</span> · 可查看并记录修改所有家庭成员的健康数据'
-      :'<span style="color:#b8621b;font-weight:600">👁️ 只读观察家长</span> · 可查看全家人健康数据，当前仅支持在自己的标签页记录本人数据';
 
     var mSel=$id("hlthMemberSelect");
     var prevVal=mSel.value;
@@ -4990,70 +5025,92 @@
       btn.classList.toggle("on",btn.getAttribute("data-hview")===(isChart?"chart":"records"));
     });
     $id("hlthChartPane").style.display=isChart?"block":"none";
-    $id("hlthChartHint").style.display=isChart?"inline":"none";
     $id("hlthRecordsPane").style.display=isChart?"none":"block";
-    $id("hlthListFilter").style.display=isChart?"none":"inline-block";
 
-    document.querySelectorAll("#hlthRangeTabs [data-hrange]").forEach(function(btn){
-      btn.classList.toggle("on",btn.getAttribute("data-hrange")===hlthState.range);
-    });
+    $id("hlthRangeSelect").value=hlthState.range||"30d";
     $id("btnOpenAddHealthModal").disabled=!sel.can_edit;
-    $id("btnOpenAddHealthModal").title=sel.can_edit?"为 "+sel.name+" 新增健康记录":"当前为只读账号，仅可在自己名下记录数据";
-    $id("hlthMemberPermNote").textContent=sel.can_edit?("正在查看「"+sel.name+"」· 可录入/修改"):("正在查看「"+sel.name+"」· 仅只读查看");
+    $id("btnOpenAddHealthModal").style.opacity=sel.can_edit?"1":"0.45";
 
-    // 概览卡片
+    // 简化概览卡片：仅展示该成员开放指标与有效 BMI，去除冗余提示语
     var sg=$id("hlthSummaryGrid");sg.innerHTML="";
     function addSumCard(title,mainVal,sub,bg,bd){
       var d=document.createElement("div");
-      d.style.cssText="background:"+(bg||"#fff")+";border:1px solid "+(bd||"#e7dfd1")+";border-radius:12px;padding:10px 12px";
-      d.innerHTML='<div style="font-size:12px;color:var(--muted);margin-bottom:3px">'+title+'</div>'
-        +'<div style="font-size:18px;font-weight:700;color:var(--ink)">'+mainVal+'</div>'
-        +'<div style="font-size:11.5px;color:var(--ink-soft);margin-top:3px">'+sub+'</div>';
+      d.style.cssText="background:"+(bg||"#fcfaf6")+";border:1px solid "+(bd||"#e7dfd1")+";border-radius:12px;padding:9px 11px";
+      d.innerHTML='<div style="font-size:11.5px;color:var(--muted);margin-bottom:2px">'+title+'</div>'
+        +'<div style="font-size:17px;font-weight:700;color:var(--ink)">'+mainVal+'</div>'
+        +(sub?'<div style="font-size:11px;color:var(--ink-soft);margin-top:2px">'+sub+'</div>':'');
       sg.appendChild(d);
     }
     var sum=ov.summary||{};
-    ["height","weight"].forEach(function(k){
+    var allowed=Array.isArray(sel.allowed_metrics)&&sel.allowed_metrics.length
+      ? sel.allowed_metrics
+      : ["height","weight","temperature","vision"];
+    allowed.forEach(function(k){
+      if(k!=="height"&&k!=="weight")return;
       var s=sum[k], meta=HEALTH_META[k];
       if(s&&s.latest){
-        var delta=(typeof s.delta_val1==="number"&&s.delta_val1!==0)?(" · 较上次 "+(s.delta_val1>0?"+":"")+s.delta_val1+meta.unit):"";
+        var delta=(typeof s.delta_val1==="number"&&s.delta_val1!==0)?(" ("+(s.delta_val1>0?"+":"")+s.delta_val1+meta.unit+")"):"";
         addSumCard(meta.icon+" "+meta.label, s.latest.val1+" "+meta.unit, s.latest.measured_date+delta);
       }else{
-        addSumCard(meta.icon+" "+meta.label, "—", "暂无记录");
+        addSumCard(meta.icon+" "+meta.label, "—", "");
       }
     });
     if(ov.bmi){
-      addSumCard("🧮 计算 BMI", String(ov.bmi.bmi), GBArt.esc(ov.bmi.category)+"（"+ov.bmi.height_cm+"cm / "+ov.bmi.weight_kg+"kg）", "#fff8eb", "#ecd3a5");
-    }else{
-      addSumCard("🧮 计算 BMI", "—", "需同时有身高和体重记录", "#fff8eb", "#ecd3a5");
+      addSumCard("🧮 BMI", String(ov.bmi.bmi), GBArt.esc(ov.bmi.category), "#fff8eb", "#ecd3a5");
     }
-    ["temperature","blood_pressure","blood_sugar","vision"].forEach(function(k){
+    allowed.forEach(function(k){
+      if(k==="height"||k==="weight")return;
       var s=sum[k], meta=HEALTH_META[k];
+      if(!meta)return;
       if(s&&s.latest){
-        var l=s.latest;
-        addSumCard(meta.icon+" "+meta.label, GBArt.esc(healthValueText(l)), GBArt.esc(l.measured_date+" · "+(l.context_tag||"")));
+        addSumCard(meta.icon+" "+meta.label, GBArt.esc(healthValueText(s.latest)), GBArt.esc(s.latest.measured_date));
       }else{
-        addSumCard(meta.icon+" "+meta.label, "—", "暂无记录");
+        addSumCard(meta.icon+" "+meta.label, "—", "");
       }
     });
 
-    // 折线图切换标签
-    var cTabs=$id("hlthChartMetricTabs");cTabs.innerHTML="";
-    ["height","weight","bmi","temperature","blood_pressure","blood_sugar","vision"].forEach(function(k){
-      var meta=HEALTH_META[k];
-      var b=document.createElement("button");b.type="button";
-      b.className="sm"+(hlthState.chartMetric===k?" on":"");
-      b.textContent=meta.icon+" "+meta.label;
-      b.addEventListener("click",function(){hlthState.chartMetric=k;renderHealthTab();});
-      cTabs.appendChild(b);
-    });
-    renderHealthSvgChart(ov, hlthState.chartMetric);
+    // 数据内容下拉框：在折线图/明细之间保持统一整洁
+    var dSel=$id("hlthDataSelect");
+    dSel.innerHTML="";
+    if(isChart){
+      var chartOpts=[];
+      allowed.forEach(function(k){
+        chartOpts.push(k);
+        if(k==="weight") chartOpts.push("bmi");
+      });
+      if(chartOpts.indexOf("bmi")<0) chartOpts.push("bmi");
+      if(chartOpts.indexOf(hlthState.chartMetric)<0){
+        hlthState.chartMetric=chartOpts[0]||"height";
+      }
+      chartOpts.forEach(function(k){
+        var meta=HEALTH_META[k]||{icon:"📈",label:k};
+        var o=document.createElement("option");
+        o.value=k;o.textContent=meta.icon+" "+meta.label;
+        dSel.appendChild(o);
+      });
+      dSel.value=hlthState.chartMetric;
+      renderHealthSvgChart(ov, hlthState.chartMetric);
+    }else{
+      var allOpt=document.createElement("option");
+      allOpt.value="all";allOpt.textContent="📋 全部指标";
+      dSel.appendChild(allOpt);
+      allowed.forEach(function(k){
+        var meta=HEALTH_META[k]||{icon:"❤️",label:k};
+        var o=document.createElement("option");
+        o.value=k;o.textContent=meta.icon+" "+meta.label;
+        dSel.appendChild(o);
+      });
+      var validList=["all"].concat(allowed);
+      if(validList.indexOf(hlthState.listFilter)<0) hlthState.listFilter="all";
+      dSel.value=hlthState.listFilter;
+    }
 
     // 明细列表
     var lf=hlthState.listFilter;
     var listEl=$id("hlthRecordsList");listEl.innerHTML="";
     var rows=(ov.records||[]).filter(function(r){return lf==="all"||r.metric_type===lf;});
     if(!rows.length){
-      listEl.innerHTML='<div style="color:var(--muted);font-size:13px;padding:14px 0;text-align:center">暂无符合条件的健康记录</div>';
+      listEl.innerHTML='<div style="color:var(--muted);font-size:13px;padding:18px 0;text-align:center">暂无健康记录</div>';
       return;
     }
     rows.forEach(function(rec){
@@ -5253,7 +5310,17 @@
     };
     rdr.readAsDataURL(f);
   });
-  $id("btnOpenAddHealthModal").addEventListener("click",function(){openHealthModal(null);});
+  $id("btnHealthMore").addEventListener("click",function(e){
+    e.stopPropagation();
+    $id("hlthMoreMenu").classList.toggle("show");
+  });
+  document.addEventListener("click",function(e){
+    var m=$id("hlthMoreMenu");
+    if(m&&m.classList.contains("show")&&!m.parentNode.contains(e.target)){
+      m.classList.remove("show");
+    }
+  });
+  $id("btnOpenAddHealthModal").addEventListener("click",function(){$id("hlthMoreMenu").classList.remove("show");openHealthModal(null);});
   $id("btnCancelHealthRecord").addEventListener("click",function(){$id("healthRecordModal").classList.remove("show");});
   $id("btnSaveHealthRecord").addEventListener("click",async function(){
     try{
@@ -5294,8 +5361,15 @@
       await loadHealthTab();
     }catch(e){note("hrMsg",e.message,true);}
   });
-  document.querySelectorAll("#hlthRangeTabs [data-hrange]").forEach(function(b){
-    b.addEventListener("click",function(){hlthState.range=b.getAttribute("data-hrange");loadHealthTab();});
+  $id("hlthRangeSelect").addEventListener("change",function(){hlthState.range=this.value||"30d";loadHealthTab();});
+  $id("hlthDataSelect").addEventListener("change",function(){
+    var v=this.value||"";
+    if(hlthState.viewMode==="records"){
+      hlthState.listFilter=v||"all";
+    }else{
+      hlthState.chartMetric=v||"height";
+    }
+    renderHealthTab();
   });
   document.querySelectorAll("#hlthViewModeTabs [data-hview]").forEach(function(b){
     b.addEventListener("click",function(){
@@ -5313,11 +5387,11 @@
       loadHealthTab();
     }
   });
-  $id("hlthListFilter").addEventListener("change",function(){hlthState.listFilter=this.value;renderHealthTab();});
   $id("btnCloseHlthAi").addEventListener("click",function(){$id("hlthAiBox").style.display="none";});
   $id("btnHealthAiSummary").addEventListener("click",async function(){
+    $id("hlthMoreMenu").classList.remove("show");
     if(!hlthState.overview||!hlthState.overview.selected_member)return;
-    var btn=this;btn.disabled=true;btn.textContent="✨ 分析中...";
+    var btn=this;btn.disabled=true;btn.textContent="✨ 生成中...";
     try{
       var r=await api("/api/parent/health/ai-summary",{
         method:"POST",
@@ -5330,6 +5404,7 @@
     finally{btn.disabled=false;btn.textContent="✨ AI 健康小结";}
   });
   $id("btnHealthClinicSummary").addEventListener("click",function(){
+    $id("hlthMoreMenu").classList.remove("show");
     var ov=hlthState.overview;if(!ov||!ov.selected_member)return;
     var sel=ov.selected_member;
     var lines=["【家庭健康就医速览】","成员："+sel.name+(sel.member_type==="child"?("（"+sel.age+"岁儿童）"):""),"时间范围："+({ "30d":"近30天","90d":"近90天","365d":"近1年","all":"全部记录"}[ov.range]||ov.range)];

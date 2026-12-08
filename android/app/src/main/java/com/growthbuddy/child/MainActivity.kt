@@ -71,8 +71,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var messagesController: ChildMessagesTabController
     private val petChatHistory = mutableListOf<Pair<String, String>>()
     private var petChatEnabledState: Boolean = true
-    private var petChatDailyLimitState: Int = PetChatBoundary.DEFAULT_DAILY_LIMIT
-    private var petChatUsedTodayState: Int = 0
+    private var petChatSleepStartState: String = PetChatBoundary.DEFAULT_SLEEP_START
 
     // 打卡拍照与头像选取状态
     private var pendingCaptureFile: File? = null
@@ -2993,19 +2992,16 @@ class MainActivity : AppCompatActivity() {
     private fun syncPetQuotaFromChild(st: ChildState?) {
         val c = st?.child ?: return
         petChatEnabledState = c.petChatEnabled
-        petChatDailyLimitState = c.petChatDailyLimit.coerceIn(3, 50)
-        petChatUsedTodayState = c.petChatUsedToday.coerceAtLeast(0)
+        petChatSleepStartState = c.petChatSleepStart.ifBlank { PetChatBoundary.DEFAULT_SLEEP_START }
     }
 
     private fun syncPetQuotaFromJson(json: JSONObject) {
         if (json.has("chat_enabled")) {
             petChatEnabledState = json.optBoolean("chat_enabled", petChatEnabledState)
         }
-        if (json.has("daily_limit")) {
-            petChatDailyLimitState = json.optInt("daily_limit", petChatDailyLimitState).coerceIn(3, 50)
-        }
-        if (json.has("used_today")) {
-            petChatUsedTodayState = json.optInt("used_today", petChatUsedTodayState).coerceAtLeast(0)
+        if (json.has("sleep_start")) {
+            val ss = json.optString("sleep_start", "").trim()
+            if (ss.isNotEmpty()) petChatSleepStartState = ss
         }
     }
 
@@ -3018,27 +3014,11 @@ class MainActivity : AppCompatActivity() {
         syncPetQuotaFromChild(st)
         val activePet = st?.let { GrowthMeta.findActivePet(it.pets, it.child.activePetId) }
         val petName = st?.let { GrowthMeta.resolvePetDisplayName(it.child, it.catalog, activePet) } ?: "小伙伴"
-        val curfew = PetChatBoundary.isNightCurfewNow()
 
         val outer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(10), dp(16), dp(8))
         }
-        val bannerView = TextView(this).apply {
-            textSize = 11.5f
-            setTextColor(0xFF5D5347.toInt())
-            setPadding(dp(10), dp(7), dp(10), dp(7))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(0xFFF6F1E7.toInt())
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
-        }
-        outer.addView(bannerView)
-
         val historyBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(4), dp(4), dp(4), dp(4))
@@ -3046,7 +3026,7 @@ class MainActivity : AppCompatActivity() {
         val historyScroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(230)
+                dp(250)
             )
             addView(historyBox)
         }
@@ -3056,15 +3036,15 @@ class MainActivity : AppCompatActivity() {
             historyBox.removeAllViews()
             if (petChatHistory.isEmpty()) {
                 historyBox.addView(TextView(this).apply {
-                    text = if (curfew) {
-                        "🌙 已经很晚啦，${petName}盖好被子睡觉咯~ 有心事记得去找爸爸妈妈抱抱！"
+                    text = if (PetChatBoundary.isNightCurfewNow(petChatSleepStartState)) {
+                        PetChatBoundary.sleepReminderMessage(petName, petChatSleepStartState)
                     } else {
-                        "💬 和${petName}聊聊今天的好习惯，或问个「十万个为什么」吧！开心或烦心的事也要记得跟爸爸妈妈分享哦~"
+                        "💬 和${petName}开始连续聊天吧！它会记住刚才聊过的内容哦~"
                     }
                     textSize = 13f
                     setTextColor(0xFF8A7E6E.toInt())
                     gravity = Gravity.CENTER
-                    setPadding(dp(12), dp(32), dp(12), dp(32))
+                    setPadding(dp(12), dp(36), dp(12), dp(36))
                 })
                 return
             }
@@ -3094,40 +3074,7 @@ class MainActivity : AppCompatActivity() {
             }
             historyScroll.post { historyScroll.fullScroll(View.FOCUS_DOWN) }
         }
-
-        val bridgeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8) }
-        }
-        val btnBridgeParents = Button(this).apply {
-            text = "💌 跟爸妈说"
-            textSize = 12f
-            isAllCaps = false
-            setTextColor(0xFF8B4B19.toInt())
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(0xFFFFF3E4.toInt())
-            }
-            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(6) }
-        }
-        val btnBridgeTasks = Button(this).apply {
-            text = "📋 去做任务"
-            textSize = 12f
-            isAllCaps = false
-            setTextColor(0xFF24573F.toInt())
-            background = GradientDrawable().apply {
-                cornerRadius = dp(10).toFloat()
-                setColor(0xFFEAF4EE.toInt())
-            }
-            layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginStart = dp(6) }
-        }
-        bridgeRow.addView(btnBridgeParents)
-        bridgeRow.addView(btnBridgeTasks)
-        outer.addView(bridgeRow)
+        renderChatHistory()
 
         val inputRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -3157,84 +3104,45 @@ class MainActivity : AppCompatActivity() {
         inputRow.addView(btnSend)
         outer.addView(inputRow)
 
-        fun refreshBoundaryControls() {
-            val isCurfew = PetChatBoundary.isNightCurfewNow()
-            bannerView.text = PetChatBoundary.bannerText(
-                petChatEnabledState, petChatUsedTodayState, petChatDailyLimitState, isCurfew
-            )
-            val limitHit = petChatUsedTodayState >= petChatDailyLimitState
-            val blocked = isCurfew || !petChatEnabledState || limitHit
-            input.isEnabled = !blocked
-            btnSend.isEnabled = !blocked
-            (btnSend.background as? GradientDrawable)?.setColor(
-                if (blocked) 0xFFB0AAA0.toInt() else 0xFF2F6B4F.toInt()
-            )
-            input.hint = when {
-                isCurfew -> "🌙 晚安时间到了，明天再和${petName}聊吧"
-                !petChatEnabledState -> "已切换为多跟家人交流模式"
-                limitHit -> "今日次数已达上限，快去陪爸妈和打卡吧~"
-                else -> "问个十万个为什么，或分享今天的小目标..."
-            }
-        }
-        renderChatHistory()
-        refreshBoundaryControls()
-
         val dialog = AlertDialog.Builder(this)
-            .setTitle("💬 和${petName}成长对话")
+            .setTitle("💬 和${petName}连续对话")
             .setView(outer)
             .setNeutralButton("🧹 新话题", null)
             .setNegativeButton("关闭", null)
             .create()
 
         dialog.setOnShowListener {
-            btnBridgeParents.setOnClickListener {
-                dialog.dismiss()
-                if (::messagesController.isInitialized) {
-                    messagesController.openInitialMode("mail")
-                }
-                switchMainNav("messages")
-            }
-            btnBridgeTasks.setOnClickListener {
-                dialog.dismiss()
-                switchMainNav("home")
-            }
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
                 api.request("DELETE", "/api/child/ai/pet-talk/history") { res ->
                     if (res.json != null) syncPetQuotaFromJson(res.json)
                     petChatHistory.clear()
                     renderChatHistory()
-                    refreshBoundaryControls()
                     Toast.makeText(this, "已开启新话题，${petName}准备好啦！", Toast.LENGTH_SHORT).show()
                 }
             }
             btnSend.setOnClickListener {
                 val txt = input.text.toString().trim()
                 if (txt.isEmpty()) return@setOnClickListener
-                if (PetChatBoundary.isNightCurfewNow() || !petChatEnabledState || petChatUsedTodayState >= petChatDailyLimitState) {
-                    refreshBoundaryControls()
-                    return@setOnClickListener
-                }
                 input.setText("")
                 btnSend.isEnabled = false
                 petChatHistory.add("user" to txt)
                 renderChatHistory()
                 requestPetAiTalk(txt) {
+                    btnSend.isEnabled = true
                     if (dialog.isShowing) {
                         renderChatHistory()
-                        refreshBoundaryControls()
                     }
                 }
             }
         }
         dialog.show()
 
-        // 同步服务器持久化的近期对话记录与今日配额
+        // 同步服务器持久化的近期对话记录
         api.request("GET", "/api/child/ai/pet-talk/history") { res ->
             if (!dialog.isShowing || !res.ok || res.json == null) return@request
             syncPetQuotaFromJson(res.json)
             syncPetHistoryFromJson(res.json)
             renderChatHistory()
-            refreshBoundaryControls()
         }
     }
 
@@ -3260,10 +3168,15 @@ class MainActivity : AppCompatActivity() {
         }
         val activePet = st?.let { GrowthMeta.findActivePet(it.pets, it.child.activePetId) }
         val petName = st?.let { GrowthMeta.resolvePetDisplayName(it.child, it.catalog, activePet) } ?: "小伙伴"
-        if (PetChatBoundary.isNightCurfewNow()) {
-            val sleepLine = "🌙 晚安时间到啦（21:30–06:30），${petName}要闭眼休息咯~ 睡前记得找爸爸妈妈抱一抱哦！"
+        syncPetQuotaFromChild(st)
+        if (PetChatBoundary.isNightCurfewNow(petChatSleepStartState)) {
+            val sleepLine = PetChatBoundary.sleepReminderMessage(petName, petChatSleepStartState)
             lastBubbleIsDynamic = true
             binding.tvBubble.text = sleepLine
+            petChatHistory.add("assistant" to sleepLine)
+            if (!sound.isMuted()) {
+                sound.speakDynamic(sleepLine)
+            }
             onComplete?.invoke()
             return
         }

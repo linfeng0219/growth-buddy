@@ -591,6 +591,8 @@ func (s *Store) initSchema() error {
 		{"children", "equipped_badge_id", "equipped_badge_id TEXT NOT NULL DEFAULT ''"},
 		{"children", "pet_chat_enabled", "pet_chat_enabled INTEGER NOT NULL DEFAULT 1"},
 		{"children", "pet_chat_daily_limit", "pet_chat_daily_limit INTEGER NOT NULL DEFAULT 15"},
+		{"children", "pet_chat_nudge_after", "pet_chat_nudge_after INTEGER NOT NULL DEFAULT 4"},
+		{"children", "pet_chat_sleep_start", "pet_chat_sleep_start TEXT NOT NULL DEFAULT '21:00'"},
 		{"children", "pet_chat_count_date", "pet_chat_count_date TEXT NOT NULL DEFAULT ''"},
 		{"children", "pet_chat_count_today", "pet_chat_count_today INTEGER NOT NULL DEFAULT 0"},
 		{"polaroids", "avatar_data", "avatar_data TEXT NOT NULL DEFAULT ''"},
@@ -1238,8 +1240,9 @@ type ChildSummaryDTO struct {
 	EquippedBadge       *EquippedBadgeDTO `json:"equipped_badge,omitempty"`
 	BadgeCount          int               `json:"badge_count"`
 	PetChatEnabled      bool              `json:"pet_chat_enabled"`
-	PetChatDailyLimit   int               `json:"pet_chat_daily_limit"`
-	PetChatUsedToday    int               `json:"pet_chat_used_today"`
+	PetChatNudgeAfter   int               `json:"pet_chat_nudge_after"`
+	PetChatSleepStart   string            `json:"pet_chat_sleep_start"`
+	PetChatStreak       int               `json:"pet_chat_streak"`
 }
 
 type ChildStateDTO struct {
@@ -1666,7 +1669,7 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 	var child ChildSummaryDTO
 	var equippedBadgeID string
 	err := tx.QueryRow(`
-		SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, xp, coupons, muted, pin, age, quiz_difficulty, adventure_win_date, adventure_win_xp, COALESCE(adventure_win_counts, '{}'), COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3), COALESCE(equipped_badge_id, ''), COALESCE(health_metrics, ''), COALESCE(pet_chat_enabled, 1), COALESCE(pet_chat_daily_limit, 15), COALESCE(pet_chat_count_date, ''), COALESCE(pet_chat_count_today, 0)
+		SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, xp, coupons, muted, pin, age, quiz_difficulty, adventure_win_date, adventure_win_xp, COALESCE(adventure_win_counts, '{}'), COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3), COALESCE(equipped_badge_id, ''), COALESCE(health_metrics, ''), COALESCE(pet_chat_enabled, 1), COALESCE(pet_chat_nudge_after, 4), COALESCE(pet_chat_sleep_start, '21:00'), COALESCE(pet_chat_count_date, ''), COALESCE(pet_chat_count_today, 0)
 		FROM children WHERE id = ? AND family_id = ?
 	`, func(r SQLiteRow) error {
 		cid := r.String(0)
@@ -1678,9 +1681,9 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 			advWins = parseAdventureWinCounts(r.String(13))
 		}
 		equippedBadgeID = strings.TrimSpace(r.String(16))
-		petChatUsed := 0
-		if r.String(20) == todayStr {
-			petChatUsed = r.Int(21)
+		petChatStreak := 0
+		if r.String(21) == todayStr && r.Int(22) > 0 {
+			petChatStreak = r.Int(22)
 		}
 		child = ChildSummaryDTO{
 			ID:                  cid,
@@ -1702,8 +1705,9 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 			AdventureXPLimit:    DailyAdventureXPLimit,
 			AdventureWinsByDiff: advWins,
 			PetChatEnabled:      r.Int(18) != 0,
-			PetChatDailyLimit:   NormalizePetChatDailyLimit(r.Int(19)),
-			PetChatUsedToday:    petChatUsed,
+			PetChatNudgeAfter:   NormalizePetChatNudgeAfter(r.Int(19)),
+			PetChatSleepStart:   NormalizePetChatSleepStart(r.String(20)),
+			PetChatStreak:       petChatStreak,
 		}
 		return nil
 	}, childID, familyID)
@@ -2176,6 +2180,7 @@ func (s *Store) CheckinTask(familyID, childID, taskID, todayStr string, actualCo
 			return err
 		}
 		unlocked := s.advanceChallengesOnCheckinLocked(tx, familyID, childID, task.ID, todayStr)
+		_, _ = tx.Exec("UPDATE children SET pet_chat_count_today = 0 WHERE id = ? AND family_id = ?", childID, familyID)
 
 		st, err := s.getChildStateLocked(tx, familyID, childID, todayStr)
 		if err != nil {
@@ -2416,6 +2421,7 @@ func (s *Store) ParentCheckin(familyID, childID, taskID, todayStr string) error 
 			return err
 		}
 		_ = s.advanceChallengesOnCheckinLocked(tx, familyID, childID, taskID, todayStr)
+		_, _ = tx.Exec("UPDATE children SET pet_chat_count_today = 0 WHERE id = ? AND family_id = ?", childID, familyID)
 		return nil
 	})
 }
@@ -3197,7 +3203,8 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 			hasAvatarData                                                       bool
 			avatarUpdatedAt                                                     int64
 			petChatEnabled                                                      bool
-			petChatDailyLimit, petChatUsedToday                                 int
+			petChatNudgeAfter, petChatStreak                                    int
+			petChatSleepStart                                                   string
 		}
 		kidIDs := make([]string, 0)
 		_ = tx.Query("SELECT id FROM children WHERE family_id = ? ORDER BY created_at ASC", func(r SQLiteRow) error {
@@ -3208,10 +3215,10 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 			s.syncChildHealthLocked(tx, kidID, todayStr)
 		}
 		rawKids := make([]rawKid, 0)
-		_ = tx.Query("SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, username, password_hash, pin, xp, coupons, age, quiz_difficulty, COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3), COALESCE(health_metrics, ''), COALESCE(pet_chat_enabled, 1), COALESCE(pet_chat_daily_limit, 15), COALESCE(pet_chat_count_date, ''), COALESCE(pet_chat_count_today, 0) FROM children WHERE family_id = ? ORDER BY created_at ASC", func(r SQLiteRow) error {
-			usedToday := 0
-			if r.String(17) == todayStr {
-				usedToday = r.Int(18)
+		_ = tx.Query("SELECT id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, username, password_hash, pin, xp, coupons, age, quiz_difficulty, COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3), COALESCE(health_metrics, ''), COALESCE(pet_chat_enabled, 1), COALESCE(pet_chat_nudge_after, 4), COALESCE(pet_chat_sleep_start, '21:00'), COALESCE(pet_chat_count_date, ''), COALESCE(pet_chat_count_today, 0) FROM children WHERE family_id = ? ORDER BY created_at ASC", func(r SQLiteRow) error {
+			streakToday := 0
+			if r.String(18) == todayStr && r.Int(19) > 0 {
+				streakToday = r.Int(19)
 			}
 			rawKids = append(rawKids, rawKid{
 				id: r.String(0), name: r.String(1), avatarIdx: clampAvatarIdx(r.Int(2)),
@@ -3222,8 +3229,9 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 				discoverRaw: r.String(12), maxOwnedGroups: NormalizeMaxOwnedGroups(r.Int(13)),
 				healthRaw:         r.String(14),
 				petChatEnabled:    r.Int(15) != 0,
-				petChatDailyLimit: NormalizePetChatDailyLimit(r.Int(16)),
-				petChatUsedToday:  usedToday,
+				petChatNudgeAfter: NormalizePetChatNudgeAfter(r.Int(16)),
+				petChatSleepStart: NormalizePetChatSleepStart(r.String(17)),
+				petChatStreak:     streakToday,
 			})
 			return nil
 		}, familyID)
@@ -3304,8 +3312,9 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 				"health_metrics":       parseChildHealthMetricsJSON(c.healthRaw),
 				"max_owned_groups":     c.maxOwnedGroups,
 				"pet_chat_enabled":     c.petChatEnabled,
-				"pet_chat_daily_limit": c.petChatDailyLimit,
-				"pet_chat_used_today":  c.petChatUsedToday,
+				"pet_chat_nudge_after": c.petChatNudgeAfter,
+				"pet_chat_sleep_start": c.petChatSleepStart,
+				"pet_chat_streak":      c.petChatStreak,
 				"active_companion":     activeSp,
 				"tasks":                myTasks,
 				"today_done_ids":       todayDone,
@@ -3695,7 +3704,7 @@ func (s *Store) CreateChild(familyID, name string, avatarIdx int, pin, username,
 		); err != nil {
 			return err
 		}
-		res = map[string]any{"id": id, "name": cleanName, "username": cleanUser, "age": normAge, "quiz_difficulty": normDiff, "discover_modules": append([]string(nil), DefaultDiscoverModules...), "health_metrics": append([]string(nil), DefaultChildHealthMetrics...), "max_owned_groups": DefaultMaxOwnedGroups, "pet_chat_enabled": true, "pet_chat_daily_limit": DefaultPetChatDailyLimit, "pet_chat_used_today": 0}
+		res = map[string]any{"id": id, "name": cleanName, "username": cleanUser, "age": normAge, "quiz_difficulty": normDiff, "discover_modules": append([]string(nil), DefaultDiscoverModules...), "health_metrics": append([]string(nil), DefaultChildHealthMetrics...), "max_owned_groups": DefaultMaxOwnedGroups, "pet_chat_enabled": true, "pet_chat_nudge_after": DefaultPetChatNudgeAfter, "pet_chat_sleep_start": DefaultPetChatSleepStart, "pet_chat_streak": 0}
 		return nil
 	})
 	return res, err
@@ -3716,17 +3725,18 @@ type UpdateChildInput struct {
 	HealthMetrics     *[]string `json:"health_metrics"`
 	MaxOwnedGroups    *int      `json:"max_owned_groups"`
 	PetChatEnabled    *bool     `json:"pet_chat_enabled"`
-	PetChatDailyLimit *int      `json:"pet_chat_daily_limit"`
+	PetChatNudgeAfter *int      `json:"pet_chat_nudge_after"`
+	PetChatSleepStart *string   `json:"pet_chat_sleep_start"`
 	XP                *int      `json:"xp"`
 	Coupons           *int      `json:"coupons"`
 }
 
 func (s *Store) updateChildLocked(tx *Tx, familyID, childID string, in UpdateChildInput) (map[string]any, error) {
-	var curName, curUser, curPassHash, curPassPlain, curPin, curAvatarData, curDiff, curDiscoverRaw, curHealthRaw string
-	var curAvatar, curAge, curMaxGroups, curPetChatLimit int
+	var curName, curUser, curPassHash, curPassPlain, curPin, curAvatarData, curDiff, curDiscoverRaw, curHealthRaw, curPetChatSleepStart string
+	var curAvatar, curAge, curMaxGroups, curPetChatNudgeAfter int
 	var curAvatarUpdated int64
 	var curPetChatEnabled bool
-	if err := tx.QueryRow("SELECT name, avatar_idx, avatar_data, avatar_updated_at, username, password_hash, password_plain, pin, age, quiz_difficulty, COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3), COALESCE(health_metrics, ''), COALESCE(pet_chat_enabled, 1), COALESCE(pet_chat_daily_limit, 15) FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+	if err := tx.QueryRow("SELECT name, avatar_idx, avatar_data, avatar_updated_at, username, password_hash, password_plain, pin, age, quiz_difficulty, COALESCE(discover_modules, ''), COALESCE(max_owned_groups, 3), COALESCE(health_metrics, ''), COALESCE(pet_chat_enabled, 1), COALESCE(pet_chat_nudge_after, 4), COALESCE(pet_chat_sleep_start, '21:00') FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
 		curName = r.String(0)
 		curAvatar = clampAvatarIdx(r.Int(1))
 		curAvatarData = r.String(2)
@@ -3741,7 +3751,8 @@ func (s *Store) updateChildLocked(tx *Tx, familyID, childID string, in UpdateChi
 		curMaxGroups = NormalizeMaxOwnedGroups(r.Int(11))
 		curHealthRaw = r.String(12)
 		curPetChatEnabled = r.Int(13) != 0
-		curPetChatLimit = NormalizePetChatDailyLimit(r.Int(14))
+		curPetChatNudgeAfter = NormalizePetChatNudgeAfter(r.Int(14))
+		curPetChatSleepStart = NormalizePetChatSleepStart(r.String(15))
 		return nil
 	}, childID, familyID); err != nil {
 		return nil, ErrNotFound
@@ -3840,13 +3851,16 @@ func (s *Store) updateChildLocked(tx *Tx, familyID, childID string, in UpdateChi
 	if in.PetChatEnabled != nil {
 		curPetChatEnabled = *in.PetChatEnabled
 	}
-	if in.PetChatDailyLimit != nil {
-		curPetChatLimit = NormalizePetChatDailyLimit(*in.PetChatDailyLimit)
+	if in.PetChatNudgeAfter != nil {
+		curPetChatNudgeAfter = NormalizePetChatNudgeAfter(*in.PetChatNudgeAfter)
+	}
+	if in.PetChatSleepStart != nil {
+		curPetChatSleepStart = NormalizePetChatSleepStart(*in.PetChatSleepStart)
 	}
 
 	if _, err := tx.Exec(
-		"UPDATE children SET name = ?, avatar_idx = ?, avatar_data = ?, avatar_updated_at = ?, username = ?, password_hash = ?, password_plain = ?, pin = ?, age = ?, quiz_difficulty = ?, discover_modules = ?, health_metrics = ?, max_owned_groups = ?, pet_chat_enabled = ?, pet_chat_daily_limit = ? WHERE id = ? AND family_id = ?",
-		curName, curAvatar, curAvatarData, curAvatarUpdated, curUser, curPassHash, curPassPlain, curPin, curAge, curDiff, curDiscoverRaw, curHealthRaw, curMaxGroups, boolToInt(curPetChatEnabled), curPetChatLimit, childID, familyID,
+		"UPDATE children SET name = ?, avatar_idx = ?, avatar_data = ?, avatar_updated_at = ?, username = ?, password_hash = ?, password_plain = ?, pin = ?, age = ?, quiz_difficulty = ?, discover_modules = ?, health_metrics = ?, max_owned_groups = ?, pet_chat_enabled = ?, pet_chat_nudge_after = ?, pet_chat_sleep_start = ? WHERE id = ? AND family_id = ?",
+		curName, curAvatar, curAvatarData, curAvatarUpdated, curUser, curPassHash, curPassPlain, curPin, curAge, curDiff, curDiscoverRaw, curHealthRaw, curMaxGroups, boolToInt(curPetChatEnabled), curPetChatNudgeAfter, curPetChatSleepStart, childID, familyID,
 	); err != nil {
 		return nil, err
 	}
@@ -3863,7 +3877,8 @@ func (s *Store) updateChildLocked(tx *Tx, familyID, childID string, in UpdateChi
 		"health_metrics":       parseChildHealthMetricsJSON(curHealthRaw),
 		"max_owned_groups":     curMaxGroups,
 		"pet_chat_enabled":     curPetChatEnabled,
-		"pet_chat_daily_limit": curPetChatLimit,
+		"pet_chat_nudge_after": curPetChatNudgeAfter,
+		"pet_chat_sleep_start": curPetChatSleepStart,
 	}, nil
 }
 
@@ -6323,32 +6338,55 @@ func (s *Store) AppendPetChatTurn(familyID, childID, userMsg, assistantReply str
 
 func (s *Store) ClearPetChatHistory(familyID, childID string) error {
 	return s.db.WithTx(func(tx *Tx) error {
-		_, err := tx.Exec("DELETE FROM pet_chat_history WHERE family_id = ? AND child_id = ?", familyID, childID)
+		if _, err := tx.Exec("DELETE FROM pet_chat_history WHERE family_id = ? AND child_id = ?", familyID, childID); err != nil {
+			return err
+		}
+		_, err := tx.Exec("UPDATE children SET pet_chat_count_today = 0 WHERE id = ? AND family_id = ?", childID, familyID)
 		return err
 	})
 }
 
-const DefaultPetChatDailyLimit = 15
+const (
+	DefaultPetChatNudgeAfter = 4
+	DefaultPetChatSleepStart = "21:00"
+)
 
-func NormalizePetChatDailyLimit(n int) int {
+func NormalizePetChatNudgeAfter(n int) int {
 	if n <= 0 {
-		return DefaultPetChatDailyLimit
+		return DefaultPetChatNudgeAfter
 	}
-	if n < 3 {
-		return 3
+	if n < 2 {
+		return 2
 	}
-	if n > 50 {
-		return 50
+	if n > 20 {
+		return 20
 	}
 	return n
 }
 
+func NormalizePetChatSleepStart(raw string) string {
+	clean := strings.TrimSpace(strings.ToLower(raw))
+	if clean == "off" || clean == "none" {
+		return "off"
+	}
+	if len(clean) == 5 && clean[2] == ':' &&
+		clean[0] >= '0' && clean[0] <= '9' && clean[1] >= '0' && clean[1] <= '9' &&
+		clean[3] >= '0' && clean[3] <= '9' && clean[4] >= '0' && clean[4] <= '9' {
+		h := int(clean[0]-'0')*10 + int(clean[1]-'0')
+		m := int(clean[3]-'0')*10 + int(clean[4]-'0')
+		if h >= 18 && h <= 23 && m >= 0 && m <= 59 {
+			return fmt.Sprintf("%02d:%02d", h, m)
+		}
+	}
+	return DefaultPetChatSleepStart
+}
+
 type PetChatQuotaStatus struct {
-	Enabled      bool `json:"enabled"`
-	DailyLimit   int  `json:"daily_limit"`
-	UsedToday    int  `json:"used_today"`
-	LimitReached bool `json:"limit_reached"`
-	Allowed      bool `json:"allowed"`
+	Enabled          bool   `json:"enabled"`
+	NudgeAfter       int    `json:"nudge_after"`
+	SleepStart       string `json:"sleep_start"`
+	ConsecutiveTurns int    `json:"consecutive_turns"`
+	Allowed          bool   `json:"allowed"`
 }
 
 type PetChatAlertDTO struct {
@@ -6364,32 +6402,32 @@ type PetChatAlertDTO struct {
 func (s *Store) GetPetChatQuotaStatus(familyID, childID, todayStr string) (PetChatQuotaStatus, error) {
 	var out PetChatQuotaStatus
 	err := s.db.WithLock(func(tx *Tx) error {
-		var enabledInt, limitVal, countToday int
-		var countDate string
+		var enabledInt, nudgeVal, countToday int
+		var sleepStart, countDate string
 		if err := tx.QueryRow(
-			"SELECT COALESCE(pet_chat_enabled, 1), COALESCE(pet_chat_daily_limit, 15), COALESCE(pet_chat_count_date, ''), COALESCE(pet_chat_count_today, 0) FROM children WHERE id = ? AND family_id = ?",
+			"SELECT COALESCE(pet_chat_enabled, 1), COALESCE(pet_chat_nudge_after, 4), COALESCE(pet_chat_sleep_start, '21:00'), COALESCE(pet_chat_count_date, ''), COALESCE(pet_chat_count_today, 0) FROM children WHERE id = ? AND family_id = ?",
 			func(r SQLiteRow) error {
 				enabledInt = r.Int(0)
-				limitVal = NormalizePetChatDailyLimit(r.Int(1))
-				countDate = r.String(2)
-				countToday = r.Int(3)
+				nudgeVal = NormalizePetChatNudgeAfter(r.Int(1))
+				sleepStart = NormalizePetChatSleepStart(r.String(2))
+				countDate = r.String(3)
+				countToday = r.Int(4)
 				return nil
 			}, childID, familyID,
 		); err != nil {
 			return ErrNotFound
 		}
-		used := 0
+		streak := 0
 		if countDate == todayStr && countToday > 0 {
-			used = countToday
+			streak = countToday
 		}
 		enabled := enabledInt != 0
-		reached := used >= limitVal
 		out = PetChatQuotaStatus{
-			Enabled:      enabled,
-			DailyLimit:   limitVal,
-			UsedToday:    used,
-			LimitReached: reached,
-			Allowed:      enabled && !reached,
+			Enabled:          enabled,
+			NudgeAfter:       nudgeVal,
+			SleepStart:       sleepStart,
+			ConsecutiveTurns: streak,
+			Allowed:          enabled,
 		}
 		return nil
 	})
@@ -6399,60 +6437,51 @@ func (s *Store) GetPetChatQuotaStatus(familyID, childID, todayStr string) (PetCh
 func (s *Store) CheckAndConsumePetChatQuota(familyID, childID, todayStr string, consume bool) (PetChatQuotaStatus, error) {
 	var out PetChatQuotaStatus
 	err := s.db.WithTx(func(tx *Tx) error {
-		var enabledInt, limitVal, countToday int
-		var countDate string
+		var enabledInt, nudgeVal, countToday int
+		var sleepStart, countDate string
 		if err := tx.QueryRow(
-			"SELECT COALESCE(pet_chat_enabled, 1), COALESCE(pet_chat_daily_limit, 15), COALESCE(pet_chat_count_date, ''), COALESCE(pet_chat_count_today, 0) FROM children WHERE id = ? AND family_id = ?",
+			"SELECT COALESCE(pet_chat_enabled, 1), COALESCE(pet_chat_nudge_after, 4), COALESCE(pet_chat_sleep_start, '21:00'), COALESCE(pet_chat_count_date, ''), COALESCE(pet_chat_count_today, 0) FROM children WHERE id = ? AND family_id = ?",
 			func(r SQLiteRow) error {
 				enabledInt = r.Int(0)
-				limitVal = NormalizePetChatDailyLimit(r.Int(1))
-				countDate = r.String(2)
-				countToday = r.Int(3)
+				nudgeVal = NormalizePetChatNudgeAfter(r.Int(1))
+				sleepStart = NormalizePetChatSleepStart(r.String(2))
+				countDate = r.String(3)
+				countToday = r.Int(4)
 				return nil
 			}, childID, familyID,
 		); err != nil {
 			return ErrNotFound
 		}
-		used := 0
+		streak := 0
 		if countDate == todayStr && countToday > 0 {
-			used = countToday
+			streak = countToday
 		}
 		enabled := enabledInt != 0
 		if !enabled {
 			out = PetChatQuotaStatus{
-				Enabled:      false,
-				DailyLimit:   limitVal,
-				UsedToday:    used,
-				LimitReached: used >= limitVal,
-				Allowed:      false,
-			}
-			return nil
-		}
-		if used >= limitVal {
-			out = PetChatQuotaStatus{
-				Enabled:      true,
-				DailyLimit:   limitVal,
-				UsedToday:    used,
-				LimitReached: true,
-				Allowed:      false,
+				Enabled:          false,
+				NudgeAfter:       nudgeVal,
+				SleepStart:       sleepStart,
+				ConsecutiveTurns: streak,
+				Allowed:          false,
 			}
 			return nil
 		}
 		if consume {
-			used++
+			streak++
 			if _, err := tx.Exec(
 				"UPDATE children SET pet_chat_count_date = ?, pet_chat_count_today = ? WHERE id = ? AND family_id = ?",
-				todayStr, used, childID, familyID,
+				todayStr, streak, childID, familyID,
 			); err != nil {
 				return err
 			}
 		}
 		out = PetChatQuotaStatus{
-			Enabled:      true,
-			DailyLimit:   limitVal,
-			UsedToday:    used,
-			LimitReached: false,
-			Allowed:      true,
+			Enabled:          true,
+			NudgeAfter:       nudgeVal,
+			SleepStart:       sleepStart,
+			ConsecutiveTurns: streak,
+			Allowed:          true,
 		}
 		return nil
 	})

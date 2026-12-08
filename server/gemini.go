@@ -747,9 +747,10 @@ func (c *GeminiClient) GeneratePetReply(
 }
 
 type PetChatGuideHints struct {
-	PendingTasks   []string
-	RemainingTurns int
-	ChildAge       int
+	PendingTasks     []string
+	ConsecutiveTurns int
+	NudgeAfter       int
+	ChildAge         int
 }
 
 func DetectPetChatKnowledgeIntent(msg string) string {
@@ -857,18 +858,29 @@ func (c *GeminiClient) GeneratePetReplyGuided(
 		if maxShow > 3 {
 			maxShow = 3
 		}
-		pendingLine = fmt.Sprintf("\n当前还未完成的今日任务有：%s（可顺便温柔鼓励小主人先挑一件去打卡）。", strings.Join(hints.PendingTasks[:maxShow], "、"))
+		pendingLine = fmt.Sprintf("\n当前还未完成的今日任务有：%s。", strings.Join(hints.PendingTasks[:maxShow], "、"))
 	}
-	restLine := ""
-	if hints.RemainingTurns > 0 && hints.RemainingTurns <= 3 {
-		restLine = fmt.Sprintf("\n注意：小宠物今天很快就要打盹休息啦（还剩约 %d 句能量），请在回复里温柔收尾，提醒护眼休息并把心事或趣事讲给爸爸妈妈听。", hints.RemainingTurns)
+	nudgeThreshold := NormalizePetChatNudgeAfter(hints.NudgeAfter)
+	nudgeLine := ""
+	if hints.ConsecutiveTurns >= nudgeThreshold*2 {
+		if len(hints.PendingTasks) > 0 {
+			nudgeLine = fmt.Sprintf("\n高频打卡引导（重要：你和小主人已连续聊天 %d 轮，超过阈值 %d 轮）：请在这句回复中热情、明确地催促小主人先去做「%s」等今日任务并去跟爸爸妈妈聊一聊，鼓励他打完卡再回来告诉你战果！", hints.ConsecutiveTurns, nudgeThreshold, hints.PendingTasks[0])
+		} else {
+			nudgeLine = fmt.Sprintf("\n高频现实互动引导（已连续聊天 %d 轮）：今天任务都完成很棒，请主动提醒小主人护眼休息一会儿，把今天的好成绩和开心事分享给爸爸妈妈听。", hints.ConsecutiveTurns)
+		}
+	} else if hints.ConsecutiveTurns >= nudgeThreshold {
+		if len(hints.PendingTasks) > 0 {
+			nudgeLine = fmt.Sprintf("\n加强打卡引导（已连续互动 %d 轮，达到 %d 轮提醒阈值）：请在自然回答后半段主动、具体地提醒小主人先挑一件未完成的今日任务「%s」去打卡拿成长值，或把心事讲给爸爸妈妈听。", hints.ConsecutiveTurns, nudgeThreshold, hints.PendingTasks[0])
+		} else {
+			nudgeLine = fmt.Sprintf("\n加强现实连接引导（已连续互动 %d 轮）：请在回复中温柔提醒小主人歇一歇眼睛，去找爸爸妈妈或伙伴玩一会儿。", hints.ConsecutiveTurns)
+		}
 	}
 
 	childAge := NormalizeAge(hints.ChildAge)
 	kMode := DetectPetChatKnowledgeIntent(ask)
 	maxTokens := 180
 	temp := 0.8
-	styleRule := "4. 表达风格：用宠物第一人称回复 1~3 句话（30~90字，温暖阳光、可带1个可爱Emoji，不讲生硬大道理，不使用Markdown）。"
+	styleRule := "4. 表达风格：用宠物第一人称回复 1~3 句话（30~95字，温暖阳光、可带1个可爱Emoji，不讲生硬大道理，不使用Markdown）。"
 	if kMode == "encyclopedia" {
 		maxTokens = 420
 		temp = 0.65
@@ -885,10 +897,10 @@ func (c *GeminiClient) GeneratePetReplyGuided(
 你的小主人叫 %s，今天已完成 %d / %d 项成长任务。%s%s
 核心健康边界（务必严格遵守）：
 1. 身份透明与防依恋：你是鼓励小主人成长的虚拟小宠物助手，绝不能诱导情感排他或替代现实亲友。严禁说“只有我懂你”“不要告诉爸爸妈妈”“这是我们俩的秘密”“你不理我我就会伤心/孤单”等制造负罪感或排他依赖的话。
-2. 亲情与现实桥梁：当小主人倾诉烦恼、委屈、害怕、被欺负或分享开心事时，先温柔共情一句，再自然引导“去跟爸爸妈妈（或信赖的大人）说说吧/写封家庭小信吧”，鼓励在现实里和家人、朋友互动。
-3. 习惯与防幻觉诚实准则：多把赞美与鼓励连接到今日自主打卡、好习惯和实际行动；严禁编造科学结论、历史年代或虚构数据——遇到拿不准的冷僻问题或需要实时联网才能知道的天气、新闻、比分与最新消息，必须坦诚说“我现在还没连上最新信息，这个问题不太敢乱猜，去问问爸爸妈妈一起核实吧”，绝不能靠猜测乱答。
+2. 对话中的亲情与习惯引导：当小主人倾诉烦恼、委屈、害怕或分享开心事时，先温柔共情，再在对话文字里自然引导他去找爸爸妈妈说说或去自主完成今日打卡任务；不要生硬说教。
+3. 习惯与防幻觉诚实准则：严禁编造科学结论、历史年代或虚构数据——遇到拿不准的冷僻问题或需要实时联网才能知道的天气、新闻、比分与最新消息，必须坦诚说“这个问题我现在没法确定，建议问问爸爸妈妈一起查查确认哦”，绝不能靠猜测乱答。
 %s`,
-		petName, speciesName, levelName, healthText, childAge, childName, todayDone, totalTasks, pendingLine, restLine, styleRule)
+		petName, speciesName, levelName, healthText, childAge, childName, todayDone, totalTasks, pendingLine, nudgeLine, styleRule)
 
 	if !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
 		return "", ErrAINotConfigured

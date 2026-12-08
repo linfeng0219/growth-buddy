@@ -50,8 +50,9 @@ data class ChildInfo(
     val equippedBadge: EquippedBadge? = null,
     val badgeCount: Int = 0,
     val petChatEnabled: Boolean = true,
-    val petChatDailyLimit: Int = PetChatBoundary.DEFAULT_DAILY_LIMIT,
-    val petChatUsedToday: Int = 0
+    val petChatNudgeAfter: Int = PetChatBoundary.DEFAULT_NUDGE_AFTER,
+    val petChatSleepStart: String = PetChatBoundary.DEFAULT_SLEEP_START,
+    val petChatStreak: Int = 0
 ) {
     fun qualifyingWinsToday(minDiff: String): Int {
         val e = adventureWinsByDiff["easy"] ?: 0
@@ -507,8 +508,9 @@ object GrowthMeta {
                 },
                 badgeCount = childObj.optInt("badge_count", 0),
                 petChatEnabled = childObj.optBoolean("pet_chat_enabled", true),
-                petChatDailyLimit = childObj.optInt("pet_chat_daily_limit", PetChatBoundary.DEFAULT_DAILY_LIMIT).coerceIn(3, 50),
-                petChatUsedToday = childObj.optInt("pet_chat_used_today", 0).coerceAtLeast(0)
+                petChatNudgeAfter = childObj.optInt("pet_chat_nudge_after", PetChatBoundary.DEFAULT_NUDGE_AFTER).coerceIn(2, 20),
+                petChatSleepStart = childObj.optString("pet_chat_sleep_start", PetChatBoundary.DEFAULT_SLEEP_START).ifBlank { PetChatBoundary.DEFAULT_SLEEP_START },
+                petChatStreak = childObj.optInt("pet_chat_streak", 0).coerceAtLeast(0)
             ),
             childCount = obj.optInt("child_count", 1),
             tasks = tasks,
@@ -527,28 +529,42 @@ object GrowthMeta {
 }
 
 object PetChatBoundary {
-    const val DEFAULT_DAILY_LIMIT = 15
+    const val DEFAULT_NUDGE_AFTER = 4
+    const val DEFAULT_SLEEP_START = "21:00"
 
-    fun isNightCurfewHourMinute(hour24: Int, minute: Int): Boolean {
-        val mins = hour24 * 60 + minute
-        return mins >= 21 * 60 + 30 || mins < 6 * 60 + 30
+    fun parseSleepStartMinutes(sleepStart: String): Int? {
+        val clean = sleepStart.trim().lowercase()
+        if (clean == "off" || clean == "none") return null
+        val parts = clean.split(":")
+        if (parts.size == 2) {
+            val h = parts[0].toIntOrNull()
+            val m = parts[1].toIntOrNull()
+            if (h != null && m != null && h in 18..23 && m in 0..59) {
+                return h * 60 + m
+            }
+        }
+        return 21 * 60
     }
 
-    fun isNightCurfewNow(cal: java.util.Calendar = java.util.Calendar.getInstance()): Boolean {
+    fun isNightCurfewHourMinute(hour24: Int, minute: Int, sleepStart: String = DEFAULT_SLEEP_START): Boolean {
+        val startMins = parseSleepStartMinutes(sleepStart) ?: return false
+        val mins = hour24 * 60 + minute
+        return mins >= startMins || mins < 6 * 60 + 30
+    }
+
+    fun isNightCurfewNow(
+        sleepStart: String = DEFAULT_SLEEP_START,
+        cal: java.util.Calendar = java.util.Calendar.getInstance()
+    ): Boolean {
         return isNightCurfewHourMinute(
             cal.get(java.util.Calendar.HOUR_OF_DAY),
-            cal.get(java.util.Calendar.MINUTE)
+            cal.get(java.util.Calendar.MINUTE),
+            sleepStart
         )
     }
 
-    fun bannerText(enabled: Boolean, usedToday: Int, dailyLimit: Int, curfew: Boolean): String {
-        val safeLimit = dailyLimit.coerceIn(3, 50)
-        val safeUsed = usedToday.coerceAtLeast(0)
-        return when {
-            curfew -> "🌙 晚安时间到啦（21:30–06:30）· 虚拟小伙伴先睡觉咯，有事记得找爸爸妈妈~"
-            !enabled -> "🤖 虚拟成长小伙伴 · 家长已切换为“多跟家人面对面聊”模式"
-            safeUsed >= safeLimit -> "😴 虚拟成长小伙伴 · 今日已聊 $safeUsed/$safeLimit 次，充充电去陪爸妈和做任务吧~"
-            else -> "🤖 虚拟成长小伙伴 · 今日已聊 $safeUsed/$safeLimit 次 · 开心或心事记得也跟爸妈说说"
-        }
+    fun sleepReminderMessage(petName: String, sleepStart: String = DEFAULT_SLEEP_START): String {
+        val timeLabel = if (parseSleepStartMinutes(sleepStart) == null) DEFAULT_SLEEP_START else sleepStart
+        return "🌙 已经到晚上 $timeLabel 啦，${petName}钻进被窝要休息睡觉咯~ 小朋友也快去洗漱睡觉长高高，明天醒来我们再一起元气打卡吧，晚安！"
     }
 }

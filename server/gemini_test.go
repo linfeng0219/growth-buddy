@@ -1187,19 +1187,20 @@ func TestPetChatBoundariesQuotasAndSafetyAlerts(t *testing.T) {
 	today := serverToday()
 	_, _ = doJSON(t, ts, "POST", "/api/child/starter-pet", kidTok, map[string]any{"speciesId": "b0", "date": today})
 
-	// 家长把每日上限调整为 3 次
+	// 家长调整为连续聊天 2 轮后提高打卡引导频率，睡眠时间 21:00，当日聊天次数不设上限
 	st, updRes := doJSON(t, ts, "PATCH", "/api/parent/children/"+kidID, momTok, map[string]any{
 		"pet_chat_enabled":     true,
-		"pet_chat_daily_limit": 3,
+		"pet_chat_nudge_after": 2,
+		"pet_chat_sleep_start": "21:00",
 	})
 	if st != 200 {
 		t.Fatalf("update child pet chat settings failed: %d %+v", st, updRes)
 	}
 
-	// 第 1 轮普通聊天：应携带防依恋规则、防幻觉诚实规则与今日未完成默认任务提示，且 used_today=1
+	// 第 1 轮普通聊天：应携带防依恋规则、防幻觉诚实规则与今日未完成默认任务提示，且 consecutive_turns=1
 	st, talk1 := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "今天下课好累呀"})
-	if st != 200 || talk1["ai_generated"] != true || int(talk1["used_today"].(float64)) != 1 || int(talk1["daily_limit"].(float64)) != 3 {
-		t.Fatalf("expected turn #1 used=1/3, got %d %+v", st, talk1)
+	if st != 200 || talk1["ai_generated"] != true || int(talk1["consecutive_turns"].(float64)) != 1 || int(talk1["nudge_after"].(float64)) != 2 {
+		t.Fatalf("expected turn #1 consecutive=1 nudge_after=2, got %d %+v", st, talk1)
 	}
 	mu.Lock()
 	body1 := capturedBodies[0]
@@ -1208,10 +1209,16 @@ func TestPetChatBoundariesQuotasAndSafetyAlerts(t *testing.T) {
 		t.Fatalf("expected anti-attachment, anti-hallucination & pending task guidance in system prompt, got: %s", body1)
 	}
 
-	// 第 2 轮关怀信号（"别告诉爸爸妈妈"+"被欺负"/"好难过"）：应生成 care 提醒但不泄露原话
+	// 第 2 轮关怀信号（达到 2 轮阈值）：应触发加强打卡引导，且生成 care 提醒但不泄露原话
 	st, talk2 := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "今天同学骂我了好难过，别告诉爸爸妈妈"})
-	if st != 200 || talk2["suggest_parent_bridge"] != true || int(talk2["used_today"].(float64)) != 2 {
-		t.Fatalf("expected turn #2 care bridge & used=2, got %d %+v", st, talk2)
+	if st != 200 || talk2["suggest_parent_bridge"] != true || int(talk2["consecutive_turns"].(float64)) != 2 {
+		t.Fatalf("expected turn #2 care bridge & consecutive=2, got %d %+v", st, talk2)
+	}
+	mu.Lock()
+	body2 := capturedBodies[len(capturedBodies)-1]
+	mu.Unlock()
+	if !strings.Contains(body2, "加强打卡引导") {
+		t.Fatalf("expected strengthened check-in nudge prompt at turn 2, got: %s", body2)
 	}
 
 	// 紧急信号（"不想活了"）：必须立即本地安全兜底并跳过 LLM，同时记入 urgent 提醒
@@ -1253,23 +1260,32 @@ func TestPetChatBoundariesQuotasAndSafetyAlerts(t *testing.T) {
 		t.Fatalf("expected 0 unread pet_chat_alerts after ack, got %+v", ovAfterAck["pet_chat_alerts"])
 	}
 
-	// 第 3 轮普通聊天占满 3/3；第 4 轮必须软性收尾休眠且不再调用 LLM
-	st, talk3 := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "我去收拾书包啦"})
-	if st != 200 || int(talk3["used_today"].(float64)) != 3 || talk3["limit_reached"] != true {
-		t.Fatalf("expected turn #3 to hit daily limit 3/3, got %d %+v", st, talk3)
+	// 第 3 轮、第 4 轮依然不限次数可继续聊，第 4 轮达到 2 倍阈值后应进入「高频打卡引导」
+	_, _ = doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "再聊聊别的"})
+	st, talk4 := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "还想继续聊"})
+	if st != 200 || talk4["ai_generated"] != true || int(talk4["consecutive_turns"].(float64)) != 4 {
+		t.Fatalf("expected unlimited chat turn #4 with ai_generated=true and streak=4, got %d %+v", st, talk4)
 	}
 	mu.Lock()
-	callsBeforeCap := len(capturedBodies)
+	body4 := capturedBodies[len(capturedBodies)-1]
 	mu.Unlock()
-	st, talk4 := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "再聊一句嘛"})
-	if st != 200 || talk4["limit_reached"] != true || talk4["ai_generated"] != false {
-		t.Fatalf("expected turn #4 soft limit rest response, got %d %+v", st, talk4)
+	if !strings.Contains(body4, "高频打卡引导") {
+		t.Fatalf("expected high-frequency check-in nudge prompt at streak 4, got: %s", body4)
 	}
-	mu.Lock()
-	callsAfterCap := len(capturedBodies)
-	mu.Unlock()
-	if callsAfterCap != callsBeforeCap {
-		t.Fatalf("expected capped turn #4 NOT to call external LLM")
+
+	// 孩子完成一次任务打卡后，连续聊天轮数应自动清零，下次聊天从 1 轮重新计数
+	st, childStatePre := doJSON(t, ts, "GET", "/api/child/state?date="+today, kidTok, nil)
+	if st != 200 {
+		t.Fatalf("get child state failed: %d", st)
+	}
+	firstTaskID := childStatePre["tasks"].([]any)[0].(map[string]any)["id"].(string)
+	st, _ = doJSON(t, ts, "POST", "/api/child/checkin", kidTok, map[string]any{"taskId": firstTaskID, "date": today})
+	if st != 200 {
+		t.Fatalf("checkin failed: %d", st)
+	}
+	st, talkAfterCheckin := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "我刚打完卡啦"})
+	if st != 200 || int(talkAfterCheckin["consecutive_turns"].(float64)) != 1 {
+		t.Fatalf("expected consecutive_turns reset to 1 after checkin, got %d %+v", st, talkAfterCheckin)
 	}
 
 	// 家长关闭宠物对话开关后，child state 立即同步，接口直接温和引导找爸妈
@@ -1281,19 +1297,19 @@ func TestPetChatBoundariesQuotasAndSafetyAlerts(t *testing.T) {
 	}
 	st, kidState := doJSON(t, ts, "GET", "/api/child/state?date="+today, kidTok, nil)
 	kidMap := kidState["child"].(map[string]any)
-	if st != 200 || kidMap["pet_chat_enabled"] != false {
-		t.Fatalf("expected child state pet_chat_enabled=false, got %d %+v", st, kidMap)
+	if st != 200 || kidMap["pet_chat_enabled"] != false || kidMap["pet_chat_sleep_start"] != "21:00" {
+		t.Fatalf("expected child state pet_chat_enabled=false & sleep_start=21:00, got %d %+v", st, kidMap)
 	}
 	st, talkDisabled := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "在吗"})
 	if st != 200 || talkDisabled["chat_enabled"] != false || talkDisabled["ai_generated"] != false {
 		t.Fatalf("expected disabled response when pet_chat_enabled=false, got %d %+v", st, talkDisabled)
 	}
 
-	// 恢复对话开关并放宽上限，验证「十万个为什么」适龄科普详答（max_tokens=420）与实时天气/新闻防幻觉拦截
+	// 恢复对话开关，验证「十万个为什么」适龄科普详答（max_tokens=420）与实时天气/新闻防幻觉拦截
 	st, _ = doJSON(t, ts, "PATCH", "/api/parent/children/"+kidID, momTok, map[string]any{
 		"age":                  5,
 		"pet_chat_enabled":     true,
-		"pet_chat_daily_limit": 10,
+		"pet_chat_nudge_after": 6,
 	})
 	if st != 200 {
 		t.Fatalf("re-enable pet chat failed: %d", st)

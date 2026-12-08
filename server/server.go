@@ -1627,7 +1627,7 @@ func (a *AppServer) handleChildAPI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 404, map[string]string{"error": "接口不存在"})
 }
 
-func localFallbackPetTalk(st *ChildStateDTO) string {
+func localFallbackPetTalk(st *ChildStateDTO, streak, nudgeAfter int) string {
 	petName := "小伙伴"
 	if st != nil && strings.TrimSpace(st.Child.PetName) != "" {
 		petName = st.Child.PetName
@@ -1648,6 +1648,9 @@ func localFallbackPetTalk(st *ChildStateDTO) string {
 		}
 		for _, t := range st.Tasks {
 			if !doneSet[t.ID] && strings.TrimSpace(t.Label) != "" {
+				if nudgeAfter > 0 && streak >= nudgeAfter {
+					return fmt.Sprintf("我们聊了好一会儿啦~ %s提醒你先去完成「%s」打卡赚成长值吧，做好了再来告诉我，有开心事也可以顺便跟爸爸妈妈说说！", petName, t.Label)
+				}
 				return fmt.Sprintf("%s在为你加油！先去完成「%s」，有好玩的事也记得跟爸爸妈妈分享哦~", petName, t.Label)
 			}
 		}
@@ -1705,11 +1708,11 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 	if m == http.MethodGet && p == "/api/child/ai/pet-talk/history" {
 		quota, _ := a.store.GetPetChatQuotaStatus(familyID, childID, serverToday())
 		writeJSON(w, 200, map[string]any{
-			"history":       a.store.ListRecentPetChatTurns(familyID, childID, 20),
-			"chat_enabled":  quota.Enabled,
-			"daily_limit":   quota.DailyLimit,
-			"used_today":    quota.UsedToday,
-			"limit_reached": quota.LimitReached,
+			"history":           a.store.ListRecentPetChatTurns(familyID, childID, 20),
+			"chat_enabled":      quota.Enabled,
+			"nudge_after":       quota.NudgeAfter,
+			"sleep_start":       quota.SleepStart,
+			"consecutive_turns": quota.ConsecutiveTurns,
 		})
 		return
 	}
@@ -1721,12 +1724,12 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 		}
 		quota, _ := a.store.GetPetChatQuotaStatus(familyID, childID, serverToday())
 		writeJSON(w, 200, map[string]any{
-			"ok":            true,
-			"history":       []PetChatTurn{},
-			"chat_enabled":  quota.Enabled,
-			"daily_limit":   quota.DailyLimit,
-			"used_today":    quota.UsedToday,
-			"limit_reached": quota.LimitReached,
+			"ok":                true,
+			"history":           []PetChatTurn{},
+			"chat_enabled":      quota.Enabled,
+			"nudge_after":       quota.NudgeAfter,
+			"sleep_start":       quota.SleepStart,
+			"consecutive_turns": quota.ConsecutiveTurns,
 		})
 		return
 	}
@@ -1756,9 +1759,9 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 				"reply":                 safeReply,
 				"ai_generated":          false,
 				"chat_enabled":          quota.Enabled,
-				"daily_limit":           quota.DailyLimit,
-				"used_today":            quota.UsedToday,
-				"limit_reached":         quota.LimitReached,
+				"nudge_after":           quota.NudgeAfter,
+				"sleep_start":           quota.SleepStart,
+				"consecutive_turns":     quota.ConsecutiveTurns,
 				"suggest_parent_bridge": true,
 				"safety_bridge":         true,
 				"history":               a.store.ListRecentPetChatTurns(familyID, childID, 20),
@@ -1772,35 +1775,20 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 			return
 		}
 		if !quota.Enabled {
-			disabledReply := petName + "现在先和爸爸妈妈一起开启“多跟家人聊天”模式啦，想分享的心情可以点下方「跟爸妈说」或直接去找爸爸妈妈~"
+			disabledReply := petName + "现在先和爸爸妈妈一起开启“多跟家人聊天”模式啦，想分享的心情可以直接去找爸爸妈妈说说哦~"
 			writeJSON(w, 200, map[string]any{
 				"reply":                 disabledReply,
 				"ai_generated":          false,
 				"chat_enabled":          false,
-				"daily_limit":           quota.DailyLimit,
-				"used_today":            quota.UsedToday,
-				"limit_reached":         false,
-				"suggest_parent_bridge": true,
-				"history":               a.store.ListRecentPetChatTurns(familyID, childID, 20),
-			})
-			return
-		}
-		if quota.LimitReached {
-			restReply := fmt.Sprintf("哈欠~ %s今天聊得够充实啦，眼睛要闭起来充充电 😴！剩下的好玩事快去跟爸爸妈妈讲一讲，或者去打卡今日小任务吧~", petName)
-			writeJSON(w, 200, map[string]any{
-				"reply":                 restReply,
-				"ai_generated":          false,
-				"chat_enabled":          true,
-				"daily_limit":           quota.DailyLimit,
-				"used_today":            quota.UsedToday,
-				"limit_reached":         true,
+				"nudge_after":           quota.NudgeAfter,
+				"sleep_start":           quota.SleepStart,
+				"consecutive_turns":     quota.ConsecutiveTurns,
 				"suggest_parent_bridge": true,
 				"history":               a.store.ListRecentPetChatTurns(familyID, childID, 20),
 			})
 			return
 		}
 
-		remainingTurns := quota.DailyLimit - quota.UsedToday
 		knowledgeMode := DetectPetChatKnowledgeIntent(msg)
 		if knowledgeMode == "realtime_unavail" {
 			honestReply := localRealtimeHonestReply(petName)
@@ -1809,17 +1797,17 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 				"reply":                 honestReply,
 				"ai_generated":          false,
 				"chat_enabled":          quota.Enabled,
-				"daily_limit":           quota.DailyLimit,
-				"used_today":            quota.UsedToday,
-				"limit_reached":         quota.UsedToday >= quota.DailyLimit,
+				"nudge_after":           quota.NudgeAfter,
+				"sleep_start":           quota.SleepStart,
+				"consecutive_turns":     quota.ConsecutiveTurns,
 				"suggest_parent_bridge": true,
 				"knowledge_mode":        "realtime_unavail",
 				"history":               a.store.ListRecentPetChatTurns(familyID, childID, 20),
 			})
 			return
 		}
-		suggestParent := sev == "care" || (remainingTurns <= 2)
-		fallback := localFallbackPetTalk(st)
+		suggestParent := sev == "care" || (quota.ConsecutiveTurns >= quota.NudgeAfter)
+		fallback := localFallbackPetTalk(st, quota.ConsecutiveTurns, quota.NudgeAfter)
 		cfg, cfgErr := a.store.GetAISettings()
 		if cfgErr != nil || !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
 			if msg != "" {
@@ -1829,9 +1817,9 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 				"reply":                 fallback,
 				"ai_generated":          false,
 				"chat_enabled":          quota.Enabled,
-				"daily_limit":           quota.DailyLimit,
-				"used_today":            quota.UsedToday,
-				"limit_reached":         quota.UsedToday >= quota.DailyLimit,
+				"nudge_after":           quota.NudgeAfter,
+				"sleep_start":           quota.SleepStart,
+				"consecutive_turns":     quota.ConsecutiveTurns,
 				"suggest_parent_bridge": suggestParent,
 				"history":               a.store.ListRecentPetChatTurns(familyID, childID, 20),
 			})
@@ -1867,9 +1855,10 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 			history,
 			msg,
 			PetChatGuideHints{
-				PendingTasks:   collectPendingTaskLabels(st),
-				RemainingTurns: remainingTurns,
-				ChildAge:       st.Child.Age,
+				PendingTasks:     collectPendingTaskLabels(st),
+				ConsecutiveTurns: quota.ConsecutiveTurns,
+				NudgeAfter:       quota.NudgeAfter,
+				ChildAge:         st.Child.Age,
 			},
 		)
 		if aiErr != nil || strings.TrimSpace(reply) == "" {
@@ -1880,9 +1869,9 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 				"reply":                 fallback,
 				"ai_generated":          false,
 				"chat_enabled":          quota.Enabled,
-				"daily_limit":           quota.DailyLimit,
-				"used_today":            quota.UsedToday,
-				"limit_reached":         quota.UsedToday >= quota.DailyLimit,
+				"nudge_after":           quota.NudgeAfter,
+				"sleep_start":           quota.SleepStart,
+				"consecutive_turns":     quota.ConsecutiveTurns,
 				"suggest_parent_bridge": suggestParent,
 				"history":               a.store.ListRecentPetChatTurns(familyID, childID, 20),
 			})
@@ -1901,9 +1890,9 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 			"ai_generated":          true,
 			"model":                 cfg.Model,
 			"chat_enabled":          quota.Enabled,
-			"daily_limit":           quota.DailyLimit,
-			"used_today":            quota.UsedToday,
-			"limit_reached":         quota.UsedToday >= quota.DailyLimit,
+			"nudge_after":           quota.NudgeAfter,
+			"sleep_start":           quota.SleepStart,
+			"consecutive_turns":     quota.ConsecutiveTurns,
 			"suggest_parent_bridge": suggestParent,
 			"knowledge_mode":        knowledgeMode,
 			"history":               a.store.ListRecentPetChatTurns(familyID, childID, 20),
@@ -2525,9 +2514,13 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 				if petChatEnabled == nil {
 					petChatEnabled = mapOptBool(body, "petChatEnabled")
 				}
-				petChatLimit := mapOptInt(body, "pet_chat_daily_limit")
-				if petChatLimit == nil {
-					petChatLimit = mapOptInt(body, "petChatDailyLimit")
+				petChatNudgeAfter := mapOptInt(body, "pet_chat_nudge_after")
+				if petChatNudgeAfter == nil {
+					petChatNudgeAfter = mapOptInt(body, "petChatNudgeAfter")
+				}
+				petChatSleepStart := mapOptStr(body, "pet_chat_sleep_start")
+				if petChatSleepStart == nil {
+					petChatSleepStart = mapOptStr(body, "petChatSleepStart")
 				}
 				updated, err := a.store.UpdateChild(fid, cid, UpdateChildInput{
 					Name:              mapOptStr(body, "name"),
@@ -2544,7 +2537,8 @@ func (a *AppServer) handleParentAPI(w http.ResponseWriter, r *http.Request) {
 					HealthMetrics:     healthMetrics,
 					MaxOwnedGroups:    maxGroups,
 					PetChatEnabled:    petChatEnabled,
-					PetChatDailyLimit: petChatLimit,
+					PetChatNudgeAfter: petChatNudgeAfter,
+					PetChatSleepStart: petChatSleepStart,
 				})
 				if errors.Is(err, ErrNotFound) {
 					writeJSON(w, 404, map[string]string{"error": "孩子档案不存在"})
