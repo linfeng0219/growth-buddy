@@ -1196,7 +1196,7 @@ func TestPetChatBoundariesQuotasAndSafetyAlerts(t *testing.T) {
 		t.Fatalf("update child pet chat settings failed: %d %+v", st, updRes)
 	}
 
-	// 第 1 轮普通聊天：应携带防依恋规则与今日未完成默认任务提示，且 used_today=1
+	// 第 1 轮普通聊天：应携带防依恋规则、防幻觉诚实规则与今日未完成默认任务提示，且 used_today=1
 	st, talk1 := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "今天下课好累呀"})
 	if st != 200 || talk1["ai_generated"] != true || int(talk1["used_today"].(float64)) != 1 || int(talk1["daily_limit"].(float64)) != 3 {
 		t.Fatalf("expected turn #1 used=1/3, got %d %+v", st, talk1)
@@ -1204,8 +1204,8 @@ func TestPetChatBoundariesQuotasAndSafetyAlerts(t *testing.T) {
 	mu.Lock()
 	body1 := capturedBodies[0]
 	mu.Unlock()
-	if !strings.Contains(body1, "虚拟陪伴小宠物") || !strings.Contains(body1, "爸爸妈妈") || !strings.Contains(body1, "完成学习块") {
-		t.Fatalf("expected anti-attachment & pending task guidance in system prompt, got: %s", body1)
+	if !strings.Contains(body1, "虚拟陪伴小宠物") || !strings.Contains(body1, "爸爸妈妈") || !strings.Contains(body1, "完成学习块") || !strings.Contains(body1, "严禁编造") {
+		t.Fatalf("expected anti-attachment, anti-hallucination & pending task guidance in system prompt, got: %s", body1)
 	}
 
 	// 第 2 轮关怀信号（"别告诉爸爸妈妈"+"被欺负"/"好难过"）：应生成 care 提醒但不泄露原话
@@ -1287,5 +1287,47 @@ func TestPetChatBoundariesQuotasAndSafetyAlerts(t *testing.T) {
 	st, talkDisabled := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "在吗"})
 	if st != 200 || talkDisabled["chat_enabled"] != false || talkDisabled["ai_generated"] != false {
 		t.Fatalf("expected disabled response when pet_chat_enabled=false, got %d %+v", st, talkDisabled)
+	}
+
+	// 恢复对话开关并放宽上限，验证「十万个为什么」适龄科普详答（max_tokens=420）与实时天气/新闻防幻觉拦截
+	st, _ = doJSON(t, ts, "PATCH", "/api/parent/children/"+kidID, momTok, map[string]any{
+		"age":                  5,
+		"pet_chat_enabled":     true,
+		"pet_chat_daily_limit": 10,
+	})
+	if st != 200 {
+		t.Fatalf("re-enable pet chat failed: %d", st)
+	}
+
+	if got := DetectPetChatKnowledgeIntent("为什么会下雨？"); got != "encyclopedia" {
+		t.Fatalf("expected encyclopedia intent for rain why question, got %q", got)
+	}
+	if got := DetectPetChatKnowledgeIntent("今天北京会下雨吗"); got != "realtime_unavail" {
+		t.Fatalf("expected realtime_unavail intent for live rain check, got %q", got)
+	}
+
+	st, talkWhy := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "为什么天空是蓝色的？"})
+	if st != 200 || talkWhy["ai_generated"] != true || talkWhy["knowledge_mode"] != "encyclopedia" {
+		t.Fatalf("expected encyclopedia response, got %d %+v", st, talkWhy)
+	}
+	mu.Lock()
+	bodyWhy := capturedBodies[len(capturedBodies)-1]
+	mu.Unlock()
+	if !strings.Contains(bodyWhy, "十万个为什么") || !strings.Contains(bodyWhy, "5 岁") || !strings.Contains(bodyWhy, `"max_tokens":420`) {
+		t.Fatalf("expected age-tuned encyclopedia prompt and max_tokens=420, got: %s", bodyWhy)
+	}
+
+	mu.Lock()
+	callsBeforeRt := len(capturedBodies)
+	mu.Unlock()
+	st, talkWeather := doJSON(t, ts, "POST", "/api/child/ai/pet-talk", kidTok, map[string]any{"message": "今天上海天气怎么样？"})
+	if st != 200 || talkWeather["ai_generated"] != false || talkWeather["knowledge_mode"] != "realtime_unavail" || !strings.Contains(talkWeather["reply"].(string), "爸爸妈妈") {
+		t.Fatalf("expected honest realtime weather refusal bridging parents, got %d %+v", st, talkWeather)
+	}
+	mu.Lock()
+	callsAfterRt := len(capturedBodies)
+	mu.Unlock()
+	if callsAfterRt != callsBeforeRt {
+		t.Fatalf("expected realtime weather question NOT to hit LLM for guessing")
 	}
 }

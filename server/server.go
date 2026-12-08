@@ -1669,6 +1669,13 @@ func localSafeParentBridgeReply(petName string) string {
 	return petName + "听到你现在很不好受，很心疼你 💛 我是虚拟小宠物，遇到这么重要的事，一定要马上告诉爸爸妈妈或身边信赖的大人，让他们抱抱你、陪你一起解决，好吗？"
 }
 
+func localRealtimeHonestReply(petName string) string {
+	if strings.TrimSpace(petName) == "" {
+		petName = "小伙伴"
+	}
+	return petName + "现在还没连上实时天气和最新新闻哦 🌤️，不敢随便猜给你听~ 想知道准确天气或今天的新鲜事，快去问问爸爸妈妈一起查查吧！"
+}
+
 func collectPendingTaskLabels(st *ChildStateDTO) []string {
 	if st == nil || len(st.Tasks) == 0 {
 		return nil
@@ -1794,6 +1801,23 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 		}
 
 		remainingTurns := quota.DailyLimit - quota.UsedToday
+		knowledgeMode := DetectPetChatKnowledgeIntent(msg)
+		if knowledgeMode == "realtime_unavail" {
+			honestReply := localRealtimeHonestReply(petName)
+			_ = a.store.AppendPetChatTurn(familyID, childID, msg, honestReply)
+			writeJSON(w, 200, map[string]any{
+				"reply":                 honestReply,
+				"ai_generated":          false,
+				"chat_enabled":          quota.Enabled,
+				"daily_limit":           quota.DailyLimit,
+				"used_today":            quota.UsedToday,
+				"limit_reached":         quota.UsedToday >= quota.DailyLimit,
+				"suggest_parent_bridge": true,
+				"knowledge_mode":        "realtime_unavail",
+				"history":               a.store.ListRecentPetChatTurns(familyID, childID, 20),
+			})
+			return
+		}
 		suggestParent := sev == "care" || (remainingTurns <= 2)
 		fallback := localFallbackPetTalk(st)
 		cfg, cfgErr := a.store.GetAISettings()
@@ -1845,6 +1869,7 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 			PetChatGuideHints{
 				PendingTasks:   collectPendingTaskLabels(st),
 				RemainingTurns: remainingTurns,
+				ChildAge:       st.Child.Age,
 			},
 		)
 		if aiErr != nil || strings.TrimSpace(reply) == "" {
@@ -1880,6 +1905,7 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 			"used_today":            quota.UsedToday,
 			"limit_reached":         quota.UsedToday >= quota.DailyLimit,
 			"suggest_parent_bridge": suggestParent,
+			"knowledge_mode":        knowledgeMode,
 			"history":               a.store.ListRecentPetChatTurns(familyID, childID, 20),
 		})
 		return

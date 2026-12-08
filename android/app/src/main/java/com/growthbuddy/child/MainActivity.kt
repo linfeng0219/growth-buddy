@@ -3059,7 +3059,7 @@ class MainActivity : AppCompatActivity() {
                     text = if (curfew) {
                         "🌙 已经很晚啦，${petName}盖好被子睡觉咯~ 有心事记得去找爸爸妈妈抱抱！"
                     } else {
-                        "💬 和${petName}聊聊今天的好习惯吧！遇到开心或烦心的事，也要记得跟爸爸妈妈分享哦~"
+                        "💬 和${petName}聊聊今天的好习惯，或问个「十万个为什么」吧！开心或烦心的事也要记得跟爸爸妈妈分享哦~"
                     }
                     textSize = 13f
                     setTextColor(0xFF8A7E6E.toInt())
@@ -3173,7 +3173,7 @@ class MainActivity : AppCompatActivity() {
                 isCurfew -> "🌙 晚安时间到了，明天再和${petName}聊吧"
                 !petChatEnabledState -> "已切换为多跟家人交流模式"
                 limitHit -> "今日次数已达上限，快去陪爸妈和打卡吧~"
-                else -> "和${petName}分享今天的小目标..."
+                else -> "问个十万个为什么，或分享今天的小目标..."
             }
         }
         renderChatHistory()

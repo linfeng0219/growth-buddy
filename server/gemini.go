@@ -749,6 +749,55 @@ func (c *GeminiClient) GeneratePetReply(
 type PetChatGuideHints struct {
 	PendingTasks   []string
 	RemainingTurns int
+	ChildAge       int
+}
+
+func DetectPetChatKnowledgeIntent(msg string) string {
+	low := strings.ToLower(strings.TrimSpace(msg))
+	if low == "" {
+		return ""
+	}
+	// 先识别科普/原因类提问（例如“为什么会下雨”应走科普百科详答，而非实时天气拦截）
+	whyCues := []string{
+		"为什么", "为啥", "怎么回事", "什么原理", "原理是什么", "怎么形成", "怎么来的",
+		"什么是", "是什么原理", "十万个为什么", "冷知识", "科普",
+	}
+	for _, kw := range whyCues {
+		if strings.Contains(low, kw) {
+			return "encyclopedia"
+		}
+	}
+	realtimeCues := []string{
+		"今天天气", "明天天气", "后天天气", "天气预报", "几度", "气温多少", "会下雨吗", "下雪吗",
+		"今天新闻", "最新新闻", "新闻头条", "热搜", "实时股价", "股票多少", "比赛比分", "今天几点",
+		"明天限行", "今天油价",
+	}
+	for _, kw := range realtimeCues {
+		if strings.Contains(low, kw) {
+			return "realtime_unavail"
+		}
+	}
+	if (strings.Contains(low, "天气") || strings.Contains(low, "新闻")) &&
+		(strings.Contains(low, "今天") || strings.Contains(low, "明天") || strings.Contains(low, "现在") || strings.Contains(low, "查") || strings.Contains(low, "看")) {
+		return "realtime_unavail"
+	}
+	scienceTopics := []string{
+		"恐龙", "太阳系", "黑洞", "宇宙", "地球", "月亮", "星星", "彩虹", "火山", "地震",
+		"光合作用", "氧气", "重力", "磁铁", "细菌", "病毒", "细胞", "海洋", "古诗", "成语故事",
+	}
+	if strings.Contains(low, "?") || strings.Contains(low, "？") || strings.Contains(low, "吗") || strings.Contains(low, "呢") {
+		for _, kw := range scienceTopics {
+			if strings.Contains(low, kw) {
+				return "encyclopedia"
+			}
+		}
+	}
+	if strings.Contains(low, "?") || strings.Contains(low, "？") {
+		if strings.Contains(low, "是谁") || strings.Contains(low, "多少年") || strings.Contains(low, "怎么算") {
+			return "encyclopedia"
+		}
+	}
+	return ""
 }
 
 func (c *GeminiClient) GeneratePetReplyWithHistory(
@@ -814,14 +863,32 @@ func (c *GeminiClient) GeneratePetReplyGuided(
 	if hints.RemainingTurns > 0 && hints.RemainingTurns <= 3 {
 		restLine = fmt.Sprintf("\n注意：小宠物今天很快就要打盹休息啦（还剩约 %d 句能量），请在回复里温柔收尾，提醒护眼休息并把心事或趣事讲给爸爸妈妈听。", hints.RemainingTurns)
 	}
-	sysPrompt := fmt.Sprintf(`你是住在「成长小伙伴」里的虚拟陪伴小宠物「%s」（品种：%s，成长阶段：%s，当前状态：%s）。
+
+	childAge := NormalizeAge(hints.ChildAge)
+	kMode := DetectPetChatKnowledgeIntent(ask)
+	maxTokens := 180
+	temp := 0.8
+	styleRule := "4. 表达风格：用宠物第一人称回复 1~3 句话（30~90字，温暖阳光、可带1个可爱Emoji，不讲生硬大道理，不使用Markdown）。"
+	if kMode == "encyclopedia" {
+		maxTokens = 420
+		temp = 0.65
+		ageGuide := "用通俗清晰的两步因果讲清楚（100~170字），先说生活常见现象再点出科学原理，可以附1个家里容易观察的小提示。"
+		if childAge <= 6 {
+			ageGuide = "用像绘本一样简单生动的画面和比喻来解释（80~140字），避免晦涩专业名词。"
+		} else if childAge >= 11 {
+			ageGuide = "给出清晰准确的科学/常识原理解析（120~200字），可点出关键概念并鼓励延伸探索。"
+		}
+		styleRule = fmt.Sprintf("4. 科普与「十万个为什么」适龄详答（当前小主人 %d 岁）：%s 在解答后可温柔加一句“也可以拉上爸爸妈妈一起做个小观察或查科普书哦”（纯文本，不用Markdown）。", childAge, ageGuide)
+	}
+
+	sysPrompt := fmt.Sprintf(`你是住在「成长小伙伴」里的虚拟陪伴小宠物「%s」（品种：%s，成长阶段：%s，当前状态：%s，小主人年龄：%d岁）。
 你的小主人叫 %s，今天已完成 %d / %d 项成长任务。%s%s
 核心健康边界（务必严格遵守）：
 1. 身份透明与防依恋：你是鼓励小主人成长的虚拟小宠物助手，绝不能诱导情感排他或替代现实亲友。严禁说“只有我懂你”“不要告诉爸爸妈妈”“这是我们俩的秘密”“你不理我我就会伤心/孤单”等制造负罪感或排他依赖的话。
 2. 亲情与现实桥梁：当小主人倾诉烦恼、委屈、害怕、被欺负或分享开心事时，先温柔共情一句，再自然引导“去跟爸爸妈妈（或信赖的大人）说说吧/写封家庭小信吧”，鼓励在现实里和家人、朋友互动。
-3. 习惯与自律引导：多把赞美与鼓励连接到今日自主打卡、好习惯和实际行动，不沉溺于漫无目的的闲聊。
-4. 表达风格：用宠物第一人称回复 1~3 句话（30~90字，温暖阳光、可带1个可爱Emoji，不讲生硬大道理，不使用Markdown）。`,
-		petName, speciesName, levelName, healthText, childName, todayDone, totalTasks, pendingLine, restLine)
+3. 习惯与防幻觉诚实准则：多把赞美与鼓励连接到今日自主打卡、好习惯和实际行动；严禁编造科学结论、历史年代或虚构数据——遇到拿不准的冷僻问题或需要实时联网才能知道的天气、新闻、比分与最新消息，必须坦诚说“我现在还没连上最新信息，这个问题不太敢乱猜，去问问爸爸妈妈一起核实吧”，绝不能靠猜测乱答。
+%s`,
+		petName, speciesName, levelName, healthText, childAge, childName, todayDone, totalTasks, pendingLine, restLine, styleRule)
 
 	if !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
 		return "", ErrAINotConfigured
@@ -843,7 +910,7 @@ func (c *GeminiClient) GeneratePetReplyGuided(
 				histMsgs = append(histMsgs, openAIChatMessage{Role: role, Content: txt})
 			}
 		}
-		reply, _, err := c.callOpenAIChatWithHistory(ctx, cfg, sysPrompt, histMsgs, ask, "", 180, 0.8)
+		reply, _, err := c.callOpenAIChatWithHistory(ctx, cfg, sysPrompt, histMsgs, ask, "", maxTokens, temp)
 		return reply, err
 	}
 
@@ -867,7 +934,7 @@ func (c *GeminiClient) GeneratePetReplyGuided(
 	promptBuf.WriteString("小主人现在对你说：")
 	promptBuf.WriteString(ask)
 
-	reply, _, err := c.createInteraction(ctx, cfg, sysPrompt, promptBuf.String(), 180)
+	reply, _, err := c.createInteraction(ctx, cfg, sysPrompt, promptBuf.String(), maxTokens)
 	return reply, err
 }
 
