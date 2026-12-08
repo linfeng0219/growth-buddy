@@ -140,6 +140,25 @@
         <div class="msg" id="relMsg"></div>
       </div>
 
+      <div class="panel" style="margin-bottom:14px" id="dinoSyncPanel">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+          <h3 style="font-family:var(--serif);margin:0">🦕 恐龙识字离线资源包（一键源站同步）</h3>
+          <span class="tag gray" id="dinoSyncBadge">检测中...</span>
+        </div>
+        <p style="font-size:12.5px;color:var(--muted);margin-bottom:10px" id="dinoSyncMeta">
+          儿童端发现页进入「恐龙识字」时会自动比对哈希并静默/自动同步更新，孩子的恐龙图鉴与星星进度不会丢失。
+        </p>
+        <div class="field">
+          <label>源网页地址（修改原网址内容后，点右侧「一键同步」即可即时更新）</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <input type="text" id="dinoSyncUrl" style="flex:1;min-width:220px" placeholder="https://dino-word-game.app.workbuddy.host/?sharecode=...">
+            <button type="button" class="primary" id="btnDinoSync">🔄 一键从源网址同步</button>
+            <button type="button" class="ghost" id="btnDinoReset" style="display:none">↩️ 恢复内置版本</button>
+          </div>
+        </div>
+        <div class="msg" id="dinoSyncMsg"></div>
+      </div>
+
       <div class="panel">
         <div class="sub-head" style="margin-bottom:10px">
           <span>📦 已发布的版本历史</span>
@@ -801,6 +820,7 @@
     if(tab==="releases"){
       autoFillReleaseNotes(false);
       loadReleases();
+      loadDinoSyncStatus();
     }else if(tab==="ai"){
       loadAIConfig();
     }
@@ -1017,6 +1037,75 @@
     }catch(e){note("relMsg",e.message,true);}
   }
 
+  async function loadDinoSyncStatus(){
+    try{
+      var st=await api("/api/admin/games/dino-word/status");
+      renderDinoSyncStatus(st);
+    }catch(e){
+      if($id("dinoSyncBadge")) $id("dinoSyncBadge").textContent="状态读取失败";
+    }
+  }
+  function renderDinoSyncStatus(st){
+    if(!st) return;
+    if($id("dinoSyncUrl")&&!$id("dinoSyncUrl").value.trim()){
+      $id("dinoSyncUrl").value=st.source_url||st.default_source_url||"";
+    }
+    var badge=$id("dinoSyncBadge"), meta=$id("dinoSyncMeta"), resetBtn=$id("btnDinoReset");
+    var mf=st.manifest;
+    if(!st.available||!mf){
+      if(badge){badge.textContent="未部署";badge.className="tag gray";}
+      if(meta) meta.textContent="当前尚未检测到可用资源包，可点击「一键从源网址同步」直接拉取上线。";
+    }else{
+      if(badge){
+        badge.textContent=st.source_mode==="synced"?"已从源站同步":"仓库内置默认";
+        badge.className=st.source_mode==="synced"?"tag amber":"tag";
+      }
+      var syncTimeTxt=st.last_sync_at?(" · 上次同步："+new Date(st.last_sync_at).toLocaleString()):"";
+      var shaTxt=mf.raw_sha256?(" · SHA256: "+mf.raw_sha256.slice(0,12)+"…"):"";
+      if(meta){
+        meta.textContent="当前版本："+(mf.version||"-")+" · 压缩包 "+fmtSize(mf.gz_bytes)+" / 解压 "+fmtSize(mf.raw_bytes)+shaTxt+syncTimeTxt;
+      }
+    }
+    if(resetBtn) resetBtn.style.display=st.has_runtime_override?"":"none";
+  }
+  if($id("btnDinoSync")){
+    $id("btnDinoSync").addEventListener("click",async function(){
+      var btn=this;
+      var srcUrl=$id("dinoSyncUrl").value.trim();
+      btn.disabled=true;
+      var oldTxt=btn.textContent;
+      btn.textContent="⏳ 正在拉取并压缩...";
+      try{
+        var r=await api("/api/admin/games/dino-word/sync",{
+          method:"POST",
+          body:JSON.stringify({source_url:srcUrl})
+        });
+        renderDinoSyncStatus(r);
+        note("dinoSyncMsg",r.message||"同步完成");
+      }catch(e){
+        note("dinoSyncMsg",e.message,true);
+      }finally{
+        btn.disabled=false;
+        btn.textContent=oldTxt;
+      }
+    });
+  }
+  if($id("btnDinoReset")){
+    $id("btnDinoReset").addEventListener("click",async function(){
+      var btn=this;
+      btn.disabled=true;
+      try{
+        var r=await api("/api/admin/games/dino-word/sync",{method:"DELETE"});
+        renderDinoSyncStatus(r);
+        note("dinoSyncMsg",r.message||"已恢复内置版本");
+      }catch(e){
+        note("dinoSyncMsg",e.message,true);
+      }finally{
+        btn.disabled=false;
+      }
+    });
+  }
+
   function fmtTimeVer(d){
     var dt=d||new Date();
     var p=function(n){return String(n).padStart(2,"0");};
@@ -1157,7 +1246,7 @@
     GBPullRefresh.enable({
       shouldAllow:function(){var mv=$id("mainView");return !!(token()&&mv&&mv.style.display!=="none");},
       onRefresh:function(){
-        if(activeAdminTab==="releases") return loadReleases();
+        if(activeAdminTab==="releases") return Promise.all([loadReleases(),loadDinoSyncStatus()]);
         if(activeAdminTab==="ai") return loadAIConfig();
         return loadOverview();
       }

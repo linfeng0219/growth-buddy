@@ -2001,4 +2001,41 @@ func TestDinoWordManifestAndBundleStreaming(t *testing.T) {
 	if respHTML.StatusCode != 200 || string(gotHTML) != rawHTML {
 		t.Fatalf("index.html mismatch: status=%d got=%q", respHTML.StatusCode, string(gotHTML))
 	}
+
+	// 5. 测试后台一键从源网址同步恐龙识字包与恢复默认
+	updatedHTML := "<!DOCTYPE html><html><title>恐龙岛救援队 v2</title><body>" + strings.Repeat("新关卡识字内容 ", 30) + "</body></html>"
+	mockUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(updatedHTML))
+	}))
+	t.Cleanup(mockUpstream.Close)
+
+	app.syncDinoDir = filepath.Join(dir, "data_games", "dino-word")
+	_, admLogin := doJSON(t, ts, "POST", "/api/auth/admin-login", "", map[string]any{"username": "admin", "password": "admin1234"})
+	admTok := admLogin["token"].(string)
+
+	stSync, syncRes := doJSON(t, ts, "POST", "/api/admin/games/dino-word/sync", admTok, map[string]any{
+		"source_url": mockUpstream.URL,
+	})
+	if stSync != 200 || syncRes["ok"] != true || syncRes["changed"] != true {
+		t.Fatalf("admin dino sync failed: %d %+v", stSync, syncRes)
+	}
+	_, mfAfter := doJSON(t, ts, "GET", "/api/games/dino-word/manifest", "", nil)
+	if mfAfter["source_mode"] != "synced" || mfAfter["title"] != "恐龙岛救援队 v2" {
+		t.Fatalf("expected synced manifest after admin sync, got %+v", mfAfter)
+	}
+	// 再次同步同一份内容时 changed 应为 false
+	stSync2, syncRes2 := doJSON(t, ts, "POST", "/api/admin/games/dino-word/sync", admTok, map[string]any{})
+	if stSync2 != 200 || syncRes2["changed"] != false {
+		t.Fatalf("expected unchanged second sync, got %d %+v", stSync2, syncRes2)
+	}
+	// 恢复内置版本后回到 bundled 模式
+	stReset, _ := doJSON(t, ts, "DELETE", "/api/admin/games/dino-word/sync", admTok, nil)
+	if stReset != 200 {
+		t.Fatalf("reset dino sync failed: %d", stReset)
+	}
+	_, mfReset := doJSON(t, ts, "GET", "/api/games/dino-word/manifest", "", nil)
+	if mfReset["source_mode"] != "bundled" {
+		t.Fatalf("expected bundled source_mode after reset, got %+v", mfReset)
+	}
 }

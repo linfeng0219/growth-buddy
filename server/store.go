@@ -5733,6 +5733,29 @@ func (s *Store) GetAISettings() (AISettings, error) {
 	}, nil
 }
 
+func (s *Store) SetSystemSetting(key, value string) error {
+	return s.db.WithTx(func(tx *Tx) error {
+		_, err := tx.Exec(
+			`INSERT INTO system_settings (key, value, updated_at) VALUES (?, ?, ?)
+			 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+			key, value, nowMs(),
+		)
+		return err
+	})
+}
+
+func (s *Store) GetSystemSetting(key string) string {
+	var val string
+	_ = s.db.WithLock(func(tx *Tx) error {
+		_ = tx.QueryRow("SELECT value FROM system_settings WHERE key = ?", func(r SQLiteRow) error {
+			val = r.String(0)
+			return nil
+		}, key)
+		return nil
+	})
+	return val
+}
+
 func (s *Store) GetAISettingsView() (AISettingsDTO, error) {
 	vals, latestUpdated, err := s.loadRawAISettingMap()
 	if err != nil {

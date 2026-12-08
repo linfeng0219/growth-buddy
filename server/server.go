@@ -83,12 +83,14 @@ func parseChatLimitParam(raw string) int {
 var dateRegexp = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
 type AppServer struct {
-	store     *Store
-	publicFS  fs.FS
-	publicDir string
-	gamesDir  string
-	gemini    *GeminiClient
-	aiBgWg    sync.WaitGroup
+	store       *Store
+	publicFS    fs.FS
+	publicDir   string
+	gamesDir    string
+	syncDinoDir string
+	dinoSyncMu  sync.Mutex
+	gemini      *GeminiClient
+	aiBgWg      sync.WaitGroup
 }
 
 func NewAppServer(store *Store, publicDir string) *AppServer {
@@ -3889,6 +3891,19 @@ func (a *AppServer) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
+
+	if m == http.MethodGet && p == "/api/admin/games/dino-word/status" {
+		a.handleAdminDinoStatus(w, r)
+		return
+	}
+	if m == http.MethodPost && p == "/api/admin/games/dino-word/sync" {
+		a.handleAdminDinoSync(w, r)
+		return
+	}
+	if m == http.MethodDelete && p == "/api/admin/games/dino-word/sync" {
+		a.handleAdminDinoReset(w, r)
 		return
 	}
 

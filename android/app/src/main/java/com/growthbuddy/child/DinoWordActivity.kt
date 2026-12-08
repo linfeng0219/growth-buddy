@@ -37,10 +37,10 @@ import java.util.concurrent.Executors
 import java.util.zip.GZIPInputStream
 
 /**
- * 恐龙岛救援队 · 识字大冒险（外置服务端资源包 + 本地持久化缓存）：
- * - 首次进入从服务端流式下载一次（约 75MB gzip），本地校验 SHA-256 并解压保存至 filesDir；
- * - 以后每次打开直接通过本地 WebView 虚拟源（https://appassets.local）秒开，无需重复下载；
- * - 后台静默比对服务端 manifest 版本，有新版本时提供右上角轻量提示。
+ * 恐龙岛救援队 · 识字大冒险（外置服务端资源包 + 本地持久化缓存 + 启动自动同步）：
+ * - 无本地缓存时：首次流式下载 gzip 包，校验 SHA-256 并解压保存至 filesDir；
+ * - 已有本地缓存时：启动时先做 1.5s 快速哈希校验，哈希一致或离线直接秒开本地版，
+ *   检测到服务端已更新内容时自动下载新版覆盖缓存再进入（localStorage 存档完整保留）。
  */
 class DinoWordActivity : AppCompatActivity() {
 
@@ -54,13 +54,16 @@ class DinoWordActivity : AppCompatActivity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var tvStatus: TextView
     private lateinit var btnRetry: Button
-    private lateinit var btnUpdatePill: TextView
+    private lateinit var btnSkipSync: Button
 
     @Volatile
     private var disposed = false
 
     @Volatile
     private var downloading = false
+
+    @Volatile
+    private var userSkippedSync = false
 
     private var activeWebLoaded = false
 
@@ -107,7 +110,14 @@ class DinoWordActivity : AppCompatActivity() {
                                     BufferedInputStream(FileInputStream(indexFile), 65536)
                                 )
                             } else {
-                                WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+                                WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    404,
+                                    "Not Found",
+                                    emptyMap(),
+                                    ByteArrayInputStream(ByteArray(0))
+                                )
                             }
                         }
                         else -> WebResourceResponse(
@@ -151,7 +161,7 @@ class DinoWordActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
         }
         tvDesc = TextView(this).apply {
-            text = "首次进入需要下载离线资源包，完成后将永久保存在本地，以后秒开无需重复加载。"
+            text = "首次进入需要下载离线资源包，完成后将永久保存在本地，以后秒开并自动检查同步更新。"
             textSize = 13f
             setTextColor(0xFF64756A.toInt())
             gravity = Gravity.CENTER
@@ -181,7 +191,22 @@ class DinoWordActivity : AppCompatActivity() {
             textSize = 13f
             isAllCaps = false
             visibility = View.GONE
-            setOnClickListener { startDownloadAndInstall(force = true) }
+            setOnClickListener {
+                userSkippedSync = false
+                startDownloadAndInstall(force = true)
+            }
+        }
+        btnSkipSync = Button(this).apply {
+            text = "跳过检查，直接进入"
+            textSize = 13f
+            isAllCaps = false
+            visibility = View.GONE
+            setOnClickListener {
+                userSkippedSync = true
+                if (hasValidLocalCache()) {
+                    openLocalGame()
+                }
+            }
         }
         val btnOverlayBack = Button(this).apply {
             text = "返回发现页"
@@ -190,6 +215,7 @@ class DinoWordActivity : AppCompatActivity() {
             setOnClickListener { finish() }
         }
         btnRow.addView(btnRetry)
+        btnRow.addView(btnSkipSync)
         btnRow.addView(btnOverlayBack)
         card.addView(tvTitle)
         card.addView(tvDesc)
@@ -222,33 +248,6 @@ class DinoWordActivity : AppCompatActivity() {
         }
         root.addView(btnFloatBack)
 
-        btnUpdatePill = TextView(this).apply {
-            text = "🔄 发现新版资源 · 更新"
-            textSize = 12f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(0xFF9C5812.toInt())
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(99).toFloat()
-                setColor(0xEEFFF8EB.toInt())
-                setStroke(dp(1), 0xFFECD3A5.toInt())
-            }
-            visibility = View.GONE
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.END
-            ).apply {
-                topMargin = dp(10)
-                marginEnd = dp(12)
-            }
-            setOnClickListener {
-                visibility = View.GONE
-                startDownloadAndInstall(force = true)
-            }
-        }
-        root.addView(btnUpdatePill)
-
         setContentView(root)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -258,8 +257,7 @@ class DinoWordActivity : AppCompatActivity() {
         })
 
         if (hasValidLocalCache()) {
-            openLocalGame()
-            checkUpdateInBackground()
+            checkAndAutoSyncStartup()
         } else {
             startDownloadAndInstall(force = false)
         }
@@ -284,17 +282,41 @@ class DinoWordActivity : AppCompatActivity() {
         }
     }
 
-    private fun checkUpdateInBackground() {
+    private fun checkAndAutoSyncStartup() {
+        userSkippedSync = false
+        loadingOverlay.visibility = View.VISIBLE
+        btnRetry.visibility = View.GONE
+        btnSkipSync.visibility = View.VISIBLE
+        btnSkipSync.text = "跳过检查，直接进入"
+        progressBar.isIndeterminate = true
+        tvDesc.text = "正在核对服务端恐龙识字是否有最新修改（离线或一致将直接秒开）"
+        tvStatus.setTextColor(0xFF2D7A3E.toInt())
+        tvStatus.text = "正在检查版本同步..."
+
         ioExecutor.execute {
-            val mf = fetchRemoteManifest() ?: return@execute
-            if (!mf.optBoolean("available", false)) return@execute
-            val remoteSha = mf.optString("raw_sha256", "").trim()
-            val localSha = readLocalRawSha().trim()
-            if (remoteSha.isNotEmpty() && remoteSha != localSha && !disposed) {
+            val mf = fetchRemoteManifest(connectTimeoutMs = 1500, readTimeoutMs = 2000)
+            if (disposed || userSkippedSync) return@execute
+            if (mf == null || !mf.optBoolean("available", false)) {
                 mainHandler.post {
-                    if (!disposed) btnUpdatePill.visibility = View.VISIBLE
+                    if (!disposed) openLocalGame()
                 }
+                return@execute
             }
+            val remoteSha = mf.optString("raw_sha256", "").trim().lowercase(Locale.US)
+            val localSha = readLocalRawSha().trim().lowercase(Locale.US)
+            if (remoteSha.isEmpty() || remoteSha == localSha) {
+                mainHandler.post {
+                    if (!disposed) openLocalGame()
+                }
+                return@execute
+            }
+
+            mainHandler.post {
+                if (disposed || userSkippedSync) return@post
+                tvDesc.text = "检测到服务端已更新恐龙识字内容，正在自动同步新版（原有星星与恐龙图鉴会完整保留）..."
+                btnSkipSync.text = "先玩旧版"
+            }
+            downloadAndInstallWithManifest(mf, allowFallbackToLocal = true)
         }
     }
 
@@ -303,151 +325,184 @@ class DinoWordActivity : AppCompatActivity() {
         downloading = true
         loadingOverlay.visibility = View.VISIBLE
         btnRetry.visibility = View.GONE
+        btnSkipSync.visibility = if (hasValidLocalCache()) View.VISIBLE else View.GONE
         progressBar.isIndeterminate = true
         tvStatus.setTextColor(0xFF2D7A3E.toInt())
         tvStatus.text = "正在检查服务端资源清单..."
 
         ioExecutor.execute {
+            if (!force && hasValidLocalCache()) {
+                mainHandler.post {
+                    downloading = false
+                    openLocalGame()
+                }
+                return@execute
+            }
+            val mf = fetchRemoteManifest(connectTimeoutMs = 8000, readTimeoutMs = 8000)
+            if (mf == null) {
+                reportDownloadError("无法连接服务器获取恐龙识字资源清单")
+                return@execute
+            }
+            if (!mf.optBoolean("available", false)) {
+                reportDownloadError("服务端暂未部署恐龙识字资源包，请先更新并部署服务端")
+                return@execute
+            }
+            downloadAndInstallWithManifest(mf, allowFallbackToLocal = hasValidLocalCache())
+        }
+    }
+
+    private fun downloadAndInstallWithManifest(mf: JSONObject, allowFallbackToLocal: Boolean) {
+        downloading = true
+        try {
+            val baseUrl = ServerPrefs.getServerUrl(this).trimEnd('/')
+            val bundlePath = mf.optString("bundle_url", "/games/dino-word/bundle.gz")
+            val fullUrl = if (bundlePath.startsWith("http")) bundlePath else "$baseUrl$bundlePath"
+            val expectedGzSize = mf.optLong("gz_bytes", 0L)
+            val expectedGzSha = mf.optString("gz_sha256", "").trim().lowercase(Locale.US)
+            val expectedRawSha = mf.optString("raw_sha256", "").trim().lowercase(Locale.US)
+
+            if (!gameDir.exists()) gameDir.mkdirs()
+            val gzTmp = File(gameDir, "bundle.gz.tmp")
+            val htmlTmp = File(gameDir, "index.html.tmp")
+            if (gzTmp.exists()) gzTmp.delete()
+            if (htmlTmp.exists()) htmlTmp.delete()
+
+            val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 60_000
+                requestMethod = "GET"
+            }
             try {
-                if (!force && hasValidLocalCache()) {
-                    mainHandler.post {
-                        downloading = false
-                        openLocalGame()
-                    }
-                    return@execute
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw IllegalStateException("下载资源失败（HTTP $code）")
                 }
-                val mf = fetchRemoteManifest()
-                    ?: throw IllegalStateException("无法连接服务器获取恐龙识字资源清单")
-                if (!mf.optBoolean("available", false)) {
-                    throw IllegalStateException("服务端暂未部署恐龙识字资源包，请先更新并部署服务端")
-                }
-                val baseUrl = ServerPrefs.getServerUrl(this).trimEnd('/')
-                val bundlePath = mf.optString("bundle_url", "/games/dino-word/bundle.gz")
-                val fullUrl = if (bundlePath.startsWith("http")) bundlePath else "$baseUrl$bundlePath"
-                val expectedGzSize = mf.optLong("gz_bytes", 0L)
-                val expectedGzSha = mf.optString("gz_sha256", "").trim().lowercase(Locale.US)
-                val expectedRawSha = mf.optString("raw_sha256", "").trim().lowercase(Locale.US)
+                val totalBytes = if (conn.contentLengthLong > 0) conn.contentLengthLong else expectedGzSize
+                val gzDigest = MessageDigest.getInstance("SHA-256")
+                var downloaded = 0L
+                var lastUiMs = 0L
 
-                if (!gameDir.exists()) gameDir.mkdirs()
-                val gzTmp = File(gameDir, "bundle.gz.tmp")
-                val htmlTmp = File(gameDir, "index.html.tmp")
-                if (gzTmp.exists()) gzTmp.delete()
-                if (htmlTmp.exists()) htmlTmp.delete()
-
-                val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 20_000
-                    readTimeout = 60_000
-                    requestMethod = "GET"
-                }
-                try {
-                    val code = conn.responseCode
-                    if (code !in 200..299) {
-                        throw IllegalStateException("下载资源失败（HTTP $code）")
-                    }
-                    val totalBytes = if (conn.contentLengthLong > 0) conn.contentLengthLong else expectedGzSize
-                    val gzDigest = MessageDigest.getInstance("SHA-256")
-                    var downloaded = 0L
-                    var lastUiMs = 0L
-
-                    conn.inputStream.use { input ->
-                        FileOutputStream(gzTmp).use { out ->
-                            val buf = ByteArray(32 * 1024)
-                            while (true) {
-                                if (disposed) throw InterruptedException("已取消")
-                                val n = input.read(buf)
-                                if (n <= 0) break
-                                out.write(buf, 0, n)
-                                gzDigest.update(buf, 0, n)
-                                downloaded += n
-                                val now = System.currentTimeMillis()
-                                if (now - lastUiMs >= 120) {
-                                    lastUiMs = now
-                                    val dlMb = downloaded / (1024.0 * 1024.0)
-                                    val totMb = if (totalBytes > 0) totalBytes / (1024.0 * 1024.0) else 0.0
-                                    val pct = if (totalBytes > 0) ((downloaded * 80) / totalBytes).toInt().coerceIn(1, 80) else 0
-                                    mainHandler.post {
-                                        if (disposed) return@post
-                                        progressBar.isIndeterminate = totalBytes <= 0
-                                        if (totalBytes > 0) progressBar.progress = pct
-                                        tvStatus.text = if (totalBytes > 0) {
-                                            String.format(Locale.US, "正在下载离线资源包：%.1f / %.1f MB (%d%%)", dlMb, totMb, ((downloaded * 100) / totalBytes).toInt().coerceIn(0, 100))
-                                        } else {
-                                            String.format(Locale.US, "正在下载离线资源包：%.1f MB", dlMb)
-                                        }
+                conn.inputStream.use { input ->
+                    FileOutputStream(gzTmp).use { out ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            if (disposed || userSkippedSync) throw InterruptedException("已跳过")
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            gzDigest.update(buf, 0, n)
+                            downloaded += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiMs >= 120) {
+                                lastUiMs = now
+                                val dlMb = downloaded / (1024.0 * 1024.0)
+                                val totMb = if (totalBytes > 0) totalBytes / (1024.0 * 1024.0) else 0.0
+                                val pct = if (totalBytes > 0) ((downloaded * 80) / totalBytes).toInt().coerceIn(1, 80) else 0
+                                mainHandler.post {
+                                    if (disposed || userSkippedSync) return@post
+                                    progressBar.isIndeterminate = totalBytes <= 0
+                                    if (totalBytes > 0) progressBar.progress = pct
+                                    tvStatus.text = if (totalBytes > 0) {
+                                        String.format(
+                                            Locale.US,
+                                            "正在同步离线资源包：%.1f / %.1f MB (%d%%)",
+                                            dlMb,
+                                            totMb,
+                                            ((downloaded * 100) / totalBytes).toInt().coerceIn(0, 100)
+                                        )
+                                    } else {
+                                        String.format(Locale.US, "正在同步离线资源包：%.1f MB", dlMb)
                                     }
                                 }
                             }
                         }
                     }
+                }
 
-                    val actualGzSha = gzDigest.digest().joinToString("") { "%02x".format(it) }
-                    if (expectedGzSha.isNotEmpty() && actualGzSha != expectedGzSha) {
-                        throw IllegalStateException("资源包校验失败，请重试下载")
-                    }
+                val actualGzSha = gzDigest.digest().joinToString("") { "%02x".format(it) }
+                if (expectedGzSha.isNotEmpty() && actualGzSha != expectedGzSha) {
+                    throw IllegalStateException("资源包校验失败，请重试下载")
+                }
 
-                    mainHandler.post {
-                        if (disposed) return@post
-                        progressBar.isIndeterminate = false
-                        progressBar.progress = 85
-                        tvStatus.text = "下载完成，正在解压并写入本地持久化缓存..."
-                    }
+                mainHandler.post {
+                    if (disposed || userSkippedSync) return@post
+                    progressBar.isIndeterminate = false
+                    progressBar.progress = 85
+                    tvStatus.text = "下载完成，正在解压并写入本地持久化缓存..."
+                }
 
-                    val rawDigest = MessageDigest.getInstance("SHA-256")
-                    GZIPInputStream(BufferedInputStream(FileInputStream(gzTmp), 65536)).use { gzin ->
-                        FileOutputStream(htmlTmp).use { out ->
-                            val buf = ByteArray(64 * 1024)
-                            while (true) {
-                                if (disposed) throw InterruptedException("已取消")
-                                val n = gzin.read(buf)
-                                if (n <= 0) break
-                                out.write(buf, 0, n)
-                                rawDigest.update(buf, 0, n)
-                            }
+                val rawDigest = MessageDigest.getInstance("SHA-256")
+                GZIPInputStream(BufferedInputStream(FileInputStream(gzTmp), 65536)).use { gzin ->
+                    FileOutputStream(htmlTmp).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            if (disposed || userSkippedSync) throw InterruptedException("已跳过")
+                            val n = gzin.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            rawDigest.update(buf, 0, n)
                         }
                     }
-                    gzTmp.delete()
-
-                    val actualRawSha = rawDigest.digest().joinToString("") { "%02x".format(it) }
-                    if (expectedRawSha.isNotEmpty() && actualRawSha != expectedRawSha) {
-                        throw IllegalStateException("解压后文件校验不一致，请重试")
-                    }
-
-                    if (indexFile.exists()) indexFile.delete()
-                    if (!htmlTmp.renameTo(indexFile)) {
-                        htmlTmp.copyTo(indexFile, overwrite = true)
-                        htmlTmp.delete()
-                    }
-                    manifestFile.writeText(mf.toString(), Charsets.UTF_8)
-
-                    mainHandler.post {
-                        downloading = false
-                        if (disposed) return@post
-                        progressBar.progress = 100
-                        activeWebLoaded = false
-                        openLocalGame()
-                    }
-                } finally {
-                    conn.disconnect()
                 }
-            } catch (e: Exception) {
+                gzTmp.delete()
+
+                val actualRawSha = rawDigest.digest().joinToString("") { "%02x".format(it) }
+                if (expectedRawSha.isNotEmpty() && actualRawSha != expectedRawSha) {
+                    throw IllegalStateException("解压后文件校验不一致，请重试")
+                }
+                if (userSkippedSync) {
+                    htmlTmp.delete()
+                    return
+                }
+
+                if (indexFile.exists()) indexFile.delete()
+                if (!htmlTmp.renameTo(indexFile)) {
+                    htmlTmp.copyTo(indexFile, overwrite = true)
+                    htmlTmp.delete()
+                }
+                manifestFile.writeText(mf.toString(), Charsets.UTF_8)
+
                 mainHandler.post {
                     downloading = false
-                    if (disposed) return@post
-                    progressBar.isIndeterminate = false
-                    tvStatus.setTextColor(0xFFC0392B.toInt())
-                    tvStatus.text = e.message ?: "加载恐龙识字失败"
-                    btnRetry.visibility = View.VISIBLE
+                    if (disposed || userSkippedSync) return@post
+                    progressBar.progress = 100
+                    activeWebLoaded = false
+                    openLocalGame()
                 }
+            } finally {
+                conn.disconnect()
+            }
+        } catch (_: InterruptedException) {
+            downloading = false
+        } catch (e: Exception) {
+            if (allowFallbackToLocal && hasValidLocalCache() && !userSkippedSync) {
+                mainHandler.post {
+                    downloading = false
+                    if (!disposed) openLocalGame()
+                }
+            } else {
+                reportDownloadError(e.message ?: "加载恐龙识字失败")
             }
         }
     }
 
-    private fun fetchRemoteManifest(): JSONObject? {
+    private fun reportDownloadError(msg: String) {
+        mainHandler.post {
+            downloading = false
+            if (disposed || userSkippedSync) return@post
+            progressBar.isIndeterminate = false
+            tvStatus.setTextColor(0xFFC0392B.toInt())
+            tvStatus.text = msg
+            btnRetry.visibility = View.VISIBLE
+        }
+    }
+
+    private fun fetchRemoteManifest(connectTimeoutMs: Int, readTimeoutMs: Int): JSONObject? {
         return runCatching {
             val baseUrl = ServerPrefs.getServerUrl(this).trimEnd('/')
             val conn = (URL("$baseUrl/api/games/dino-word/manifest").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
                 requestMethod = "GET"
             }
             try {
