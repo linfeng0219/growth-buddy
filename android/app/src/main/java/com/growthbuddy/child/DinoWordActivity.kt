@@ -57,6 +57,7 @@ class DinoWordActivity : AppCompatActivity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var tvStatus: TextView
     private lateinit var btnRetry: Button
+    private lateinit var btnFloatBack: TextView
     private lateinit var btnUpdatePill: TextView
 
     @Volatile
@@ -100,8 +101,14 @@ class DinoWordActivity : AppCompatActivity() {
             settings.displayZoomControls = false
             settings.allowFileAccess = false
             settings.cacheMode = WebSettings.LOAD_DEFAULT
+            addJavascriptInterface(DinoNavBridge(), "gbDinoBridge")
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    view?.let { injectHomeObserverAndSpacing(it) }
+                }
+
                 override fun shouldInterceptRequest(
                     view: WebView?,
                     request: WebResourceRequest?
@@ -223,12 +230,13 @@ class DinoWordActivity : AppCompatActivity() {
         loadingOverlay.addView(card)
         root.addView(loadingOverlay)
 
-        val btnFloatBack = TextView(this).apply {
+        btnFloatBack = TextView(this).apply {
             text = "← 返回"
             textSize = 12.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             setPadding(dp(12), dp(6), dp(12), dp(6))
+            visibility = View.GONE
             background = GradientDrawable().apply {
                 cornerRadius = dp(99).toFloat()
                 setColor(0xB829473A.toInt())
@@ -286,6 +294,64 @@ class DinoWordActivity : AppCompatActivity() {
         } else {
             startDownloadAndInstall(force = false)
         }
+    }
+
+    private inner class DinoNavBridge {
+        @android.webkit.JavascriptInterface
+        fun onRouteChanged(isHome: Boolean) {
+            mainHandler.post {
+                if (disposed) return@post
+                btnFloatBack.visibility = if (isHome && loadingOverlay.visibility != View.VISIBLE) {
+                    View.VISIBLE
+                } else {
+                    View.GONE
+                }
+            }
+        }
+    }
+
+    private fun injectHomeObserverAndSpacing(view: WebView) {
+        val js = """
+            (function(){
+              try{
+                if(!document.getElementById('gb-dino-home-css')){
+                  var st=document.createElement('style');
+                  st.id='gb-dino-home-css';
+                  st.textContent='#valleyApp .tw-world .vf-heading{margin-left:76px!important;white-space:nowrap!important}@media(max-width:650px) and (orientation:portrait){#valleyApp .tw-world>.vf-mapbar{flex-wrap:wrap!important;gap:6px!important}#valleyApp .tw-world .vf-heading h1{font-size:clamp(18px,4.5vw,24px)!important}}';
+                  (document.head||document.documentElement).appendChild(st);
+                }
+                function check(){
+                  var isHome=!!(
+                    document.body &&
+                    document.body.classList.contains('vf-mode') &&
+                    document.querySelector('#valleyApp.screen.active .tw-world[data-map="world"]') &&
+                    !document.querySelector('#lightbox.open, .lightbox.active')
+                  );
+                  if(window.__gbLastDinoHome!==isHome){
+                    window.__gbLastDinoHome=isHome;
+                    if(window.gbDinoBridge && typeof window.gbDinoBridge.onRouteChanged==='function'){
+                      window.gbDinoBridge.onRouteChanged(isHome);
+                    }
+                  }
+                }
+                if(!window.__gbDinoRouteObserver){
+                  window.__gbDinoRouteObserver=1;
+                  var pending=false;
+                  var schedule=function(){
+                    if(pending)return;
+                    pending=true;
+                    requestAnimationFrame(function(){pending=false;check();});
+                  };
+                  var obs=new MutationObserver(schedule);
+                  obs.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class','data-map']});
+                  window.addEventListener('pageshow',schedule);
+                }
+                window.__gbLastDinoHome=undefined;
+                check();
+              }catch(e){}
+            })();
+        """.trimIndent()
+        view.evaluateJavascript(js, null)
     }
 
     private fun notFoundResponse(): WebResourceResponse =
@@ -367,8 +433,11 @@ class DinoWordActivity : AppCompatActivity() {
     private fun openLocalGame() {
         loadingOverlay.visibility = View.GONE
         if (!activeWebLoaded) {
+            btnFloatBack.visibility = View.GONE
             activeWebLoaded = true
             webView.loadUrl("https://appassets.local/dino-word/index.html")
+        } else {
+            injectHomeObserverAndSpacing(webView)
         }
     }
 
