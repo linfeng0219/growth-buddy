@@ -28,8 +28,6 @@ import com.growthbuddy.child.databinding.ViewMessagesPaneBinding
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 /**
@@ -521,7 +519,7 @@ class ChildMessagesTabController(
 
     private fun renderFriendsList(ov: SocialOverview) {
         binding.friendsListContainer.removeAllViews()
-        val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        val nowMs = System.currentTimeMillis()
         val isSplit = ResponsiveUi.metrics(activity).isDesktopSplit
 
         // 1. 群聊分组（点击分组名可折叠/展开，右侧固定「➕ 建群」按钮）
@@ -669,7 +667,7 @@ class ChildMessagesTabController(
                     }
                     if (g.lastMessageAt > 0) {
                         val timeTv = TextView(activity).apply {
-                            text = fmt.format(Date(g.lastMessageAt))
+                            text = ConversationTimeFormatter.formatConversationTime(g.lastMessageAt, nowMs)
                             textSize = 11f
                             setTextColor(Color.parseColor("#9A8E7D"))
                         }
@@ -888,7 +886,7 @@ class ChildMessagesTabController(
                 }
                 if (f.lastMessageAt > 0) {
                     val timeTv = TextView(activity).apply {
-                        text = fmt.format(Date(f.lastMessageAt))
+                        text = ConversationTimeFormatter.formatConversationTime(f.lastMessageAt, nowMs)
                         textSize = 11f
                         setTextColor(Color.parseColor("#9A8E7D"))
                     }
@@ -949,10 +947,10 @@ class ChildMessagesTabController(
         }
 
         // 3. 家长信箱可折叠分组
-        renderMailboxGroupSection(fmt, isSplit)
+        renderMailboxGroupSection(nowMs, isSplit)
     }
 
-    private fun renderMailboxGroupSection(fmt: SimpleDateFormat, isSplit: Boolean) {
+    private fun renderMailboxGroupSection(nowMs: Long, isSplit: Boolean) {
         val mailCollapsed = collapsedGroups["家长信箱"] == true
         val inboxList = cachedLetters.filter { it.senderRole == "parent" }.sortedByDescending { it.createdAt }
         val sentList = cachedLetters.filter { it.senderRole != "parent" }.sortedByDescending { it.createdAt }
@@ -1006,7 +1004,7 @@ class ChildMessagesTabController(
         val latestIn = inboxList.firstOrNull()
         val latestOut = sentList.firstOrNull()
         addMailFolderRow(
-            fmt = fmt,
+            nowMs = nowMs,
             isSplit = isSplit,
             folder = MailFolder.INBOX,
             folderKey = "inbox",
@@ -1019,7 +1017,7 @@ class ChildMessagesTabController(
             iconBgHex = "#FFF4DF"
         )
         addMailFolderRow(
-            fmt = fmt,
+            nowMs = nowMs,
             isSplit = isSplit,
             folder = MailFolder.SENT,
             folderKey = "sent",
@@ -1034,7 +1032,7 @@ class ChildMessagesTabController(
     }
 
     private fun addMailFolderRow(
-        fmt: SimpleDateFormat,
+        nowMs: Long,
         isSplit: Boolean,
         folder: MailFolder,
         folderKey: String,
@@ -1122,7 +1120,7 @@ class ChildMessagesTabController(
         }
         if (latestTs > 0L) {
             rightCol.addView(TextView(activity).apply {
-                text = fmt.format(Date(latestTs))
+                text = ConversationTimeFormatter.formatConversationTime(latestTs, nowMs)
                 textSize = 11f
                 setTextColor(Color.parseColor("#9A8E7D"))
             })

@@ -37,8 +37,6 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.URLEncoder
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 /**
@@ -76,6 +74,7 @@ class ChildChatPaneController(
 
     private val renderedIds = LinkedHashSet<String>()
     private var lastMessageTs: Long = 0L
+    private var lastRenderedMsgTs: Long = 0L
     private var isResumed = false
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -173,6 +172,7 @@ class ChildChatPaneController(
             stopVoicePlayback()
             renderedIds.clear()
             lastMessageTs = 0L
+            lastRenderedMsgTs = 0L
             binding.chatMessagesContainer.removeAllViews()
             binding.etChatInput.setText("")
             fetchMessages(incremental = false)
@@ -302,6 +302,39 @@ class ChildChatPaneController(
     }
 
     private fun appendMessageBubble(msg: ChatMessageItem) {
+        val isFirst = binding.chatMessagesContainer.childCount == 0
+        if (ConversationTimeFormatter.shouldShowConversationTimestamp(lastRenderedMsgTs, msg.createdAt, isFirst)) {
+            val tsText = ConversationTimeFormatter.formatConversationTime(msg.createdAt)
+            if (tsText.isNotEmpty()) {
+                val sepRow = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        topMargin = dp(if (isFirst) 2 else 6)
+                        bottomMargin = dp(8)
+                    }
+                }
+                val sepTv = TextView(activity).apply {
+                    text = tsText
+                    textSize = 11f
+                    setTextColor(Color.parseColor("#8A7E6E"))
+                    setPadding(dp(10), dp(2), dp(10), dp(2))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(99).toFloat()
+                        setColor(Color.parseColor("#EFE9DB"))
+                    }
+                }
+                sepRow.addView(sepTv)
+                binding.chatMessagesContainer.addView(sepRow)
+            }
+        }
+        if (msg.createdAt > 0L) {
+            lastRenderedMsgTs = msg.createdAt
+        }
+
         val wrap = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             gravity = if (msg.isSelf) Gravity.END else Gravity.START
@@ -400,16 +433,7 @@ class ChildChatPaneController(
             }
         }
 
-        val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-        val timeTv = TextView(activity).apply {
-            text = fmt.format(Date(msg.createdAt))
-            textSize = 10.5f
-            setTextColor(Color.parseColor("#9A8E7D"))
-            setPadding(dp(4), dp(3), dp(4), 0)
-        }
-
         wrap.addView(bubble)
-        wrap.addView(timeTv)
         binding.chatMessagesContainer.addView(wrap)
     }
 

@@ -234,7 +234,9 @@
   .social-row .sr-tag.friend{background:#f3e8ff;color:#6d28d9}
   .social-row .sr-sub{font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px}
   .social-row .sr-right{display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex:none}
-  .social-row .sr-time{font-size:10.5px;color:var(--muted)}
+  .social-row .sr-time{font-size:10.5px;color:var(--muted);white-space:nowrap}
+  .chat-time-sep{display:flex;justify-content:center;margin:10px 0}
+  .chat-time-sep>span{font-size:11px;color:var(--muted);background:rgba(128,118,100,.10);padding:2px 10px;border-radius:999px;line-height:1.45}
   .social-row .sr-badge{background:#e11d48;color:#fff;font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:999px}
   .grp-icon-badge{width:34px;height:34px;border-radius:999px;display:flex;align-items:center;justify-content:center;font-size:17px;flex:none;background:#e3f2e8}
   .grp-icon-badge.custom{background:#f3e8ff}
@@ -4175,18 +4177,44 @@
     return hd;
   }
 
+  var CHAT_CONVERSATION_GAP_MS=3*60*1000;
+
+  function shouldShowChatTime(prevMs, curMs, isFirst){
+    if(!curMs||curMs<=0) return false;
+    if(isFirst||!prevMs||prevMs<=0) return true;
+    return (curMs-prevMs)>=CHAT_CONVERSATION_GAP_MS;
+  }
+
   function fmtShortTime(ms){
-    if(!ms) return "";
+    if(!ms||ms<=0) return "";
     var dt=new Date(ms);
-    return String(dt.getHours()).padStart(2,"0")+":"+String(dt.getMinutes()).padStart(2,"0");
+    var now=new Date();
+    var hhmm=String(dt.getHours()).padStart(2,"0")+":"+String(dt.getMinutes()).padStart(2,"0");
+    var startOfToday=new Date(now.getFullYear(),now.getMonth(),now.getDate()).getTime();
+    var startOfMsg=new Date(dt.getFullYear(),dt.getMonth(),dt.getDate()).getTime();
+    if(startOfMsg===startOfToday) return hhmm;
+    var startOfYest=new Date(now.getFullYear(),now.getMonth(),now.getDate()-1).getTime();
+    if(startOfMsg===startOfYest) return "昨天 "+hhmm;
+    var mmdd=String(dt.getMonth()+1).padStart(2,"0")+"-"+String(dt.getDate()).padStart(2,"0");
+    if(dt.getFullYear()===now.getFullYear()) return mmdd+" "+hhmm;
+    return dt.getFullYear()+"-"+mmdd+" "+hhmm;
   }
 
   function renderBubbleListHtml(msgs, isGroup, selfLabel){
     if(!msgs||!msgs.length) return "";
     var tok=encodeURIComponent(token()||"");
-    return msgs.map(function(m){
+    var html="";
+    var prevTs=0;
+    for(var idx=0;idx<msgs.length;idx++){
+      var m=msgs[idx];
+      if(shouldShowChatTime(prevTs,m.created_at,idx===0)){
+        var sepTm=fmtShortTime(m.created_at);
+        if(sepTm){
+          html+='<div class="chat-time-sep"><span>'+GBArt.esc(sepTm)+'</span></div>';
+        }
+      }
+      prevTs=m.created_at||prevTs;
       var mine=!!m.is_self;
-      var tm=fmtShortTime(m.created_at);
       var senderLine="";
       if(!mine&&(isGroup||selfLabel)){
         senderLine='<div style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);margin-bottom:3px">'
@@ -4204,12 +4232,12 @@
       }else{
         inner='<div style="white-space:pre-wrap;word-break:break-word;font-size:13.5px;line-height:1.5">'+GBArt.esc(m.text||"")+'</div>';
       }
-      return '<div style="display:flex;flex-direction:column;align-items:'+(mine?"flex-end":"flex-start")+';margin-bottom:10px">'
+      html+='<div style="display:flex;flex-direction:column;align-items:'+(mine?"flex-end":"flex-start")+';margin-bottom:10px">'
         +senderLine
         +'<div style="max-width:78%;padding:9px 12px;border-radius:14px;background:'+(mine?"#dff2e6":"#fff")+';border:1px solid '+(mine?"#b8d9c4":"#e6dfd1")+'">'+inner+'</div>'
-        +'<span style="font-size:10.5px;color:var(--muted);margin-top:2px">'+tm+'</span>'
         +'</div>';
-    }).join("");
+    }
+    return html;
   }
 
   function bindChatImageClicks(container){
