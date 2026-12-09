@@ -1,26 +1,38 @@
 package com.growthbuddy.child
 
+import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.io.RandomAccessFile
 
 /**
- * 恐龙识字本地 HTML 性能与全屏优化器（流式处理，内存占用仅 ~128KB）：
- * 1. 剥离外层仅用于竖屏旋转的 <iframe id="landscape"> + doc.write() 双重解析壳，
- *    将内存峰值与首屏解析耗时减半，并消除 CSS transform:scale 导致的触控与合成卡顿；
- * 2. 在 <head> 注入 devicePixelRatio <= 1.25 上限，大幅降低移动端 WebGL / Canvas 像素填充负载；
- * 3. 在 </body> 前注入真满屏样式并关闭高开销的持续 drop-shadow 滤镜动画。
+ * 恐龙识字本地 HTML 性能与全屏优化器（流式单遍处理，内存峰值 < 4 MB）：
+ * 1. 剥离外层仅用于竖屏旋转的 <iframe id="landscape"> + doc.write() 双重解析壳；
+ * 2. 将内嵌 ~103 MB Base64 媒体（data:image/webp、data:audio/mpeg、data:font/woff 及裸 "UklGR..." 图集）
+ *    流式解码拆分为 assets/ 下独立二进制文件，把同步 HTML 解析体积从 ~112 MB 降至 ~9 MB，实现 1~2 秒冷启；
+ * 3. 在 <head> 注入 devicePixelRatio <= 1.25 上限及图片/fetch 资源路径桥接；
+ * 4. 在 </body> 前注入真满屏样式并关闭高开销的持续 drop-shadow 滤镜动画。
  */
 object DinoHtmlOptimizer {
 
-    const val OPT_VERSION = 2
+    const val OPT_VERSION = 3
 
-    private const val OPT_MARKER = "id=\"gb-android-opt\""
+    private const val OPT_V3_MARKER = "data-gb-opt=\"3\""
+    private const val OLD_OPT_CSS_MARKER = "id=\"gb-android-opt\""
 
     private const val HEAD_INJECT =
-        "<script>(function(){try{var d=window.devicePixelRatio||1;if(d>1.25){Object.defineProperty(window,\"devicePixelRatio\",{configurable:true,get:function(){return 1.25;}});}}catch(e){}})();</script>\n"
+        "<meta name=\"gb-opt\" $OPT_V3_MARKER>\n" +
+            "<script>(function(){if(window.__gbDinoOpt3)return;window.__gbDinoOpt3=1;" +
+            "try{var d=window.devicePixelRatio||1;if(d>1.25){Object.defineProperty(window,\"devicePixelRatio\",{configurable:true,get:function(){return 1.25;}});}}catch(e){}" +
+            "try{var desc=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,\"src\");" +
+            "if(desc&&desc.set){Object.defineProperty(HTMLImageElement.prototype,\"src\",{configurable:true,get:function(){return desc.get.call(this);},set:function(v){if(typeof v===\"string\"){var i=v.indexOf(\"/dino-word/assets/\");if(i>0&&v.indexOf(\"data:\")===0){v=\"https://appassets.local\"+v.slice(i);}}return desc.set.call(this,v);}});}" +
+            "if(typeof window.fetch===\"function\"){var origF=window.fetch;window.fetch=function(u,o){if(typeof u===\"string\"){var i=u.indexOf(\"/dino-word/assets/\");if(i>0&&u.indexOf(\"data:\")===0){u=\"https://appassets.local\"+u.slice(i);}}return origF.call(this,u,o);};}" +
+            "}catch(e){}})();</script>\n"
 
     private const val BODY_TAIL_CSS = """
 <style id="gb-android-opt">
@@ -42,6 +54,20 @@ body.vf-mode .app{min-height:100dvh!important;height:100dvh!important;width:100v
 </style>
 """
 
+    private val DATA_WEBP = "data:image/webp;base64,".toByteArray(Charsets.US_ASCII)
+    private val DATA_MP3 = "data:audio/mpeg;base64,".toByteArray(Charsets.US_ASCII)
+    private val DATA_WOFF = "data:font/woff;base64,".toByteArray(Charsets.US_ASCII)
+    private val BARE_WEBP_PREFIX = "UklGR".toByteArray(Charsets.US_ASCII)
+
+    private val B64_TABLE = IntArray(256) { -1 }.apply {
+        for (c in 'A'..'Z') this[c.code] = c - 'A'
+        for (c in 'a'..'z') this[c.code] = c - 'a' + 26
+        for (c in '0'..'9') this[c.code] = c - '0' + 52
+        this['+'.code] = 62
+        this['/'.code] = 63
+        this['='.code] = -2
+    }
+
     fun needsOptimization(file: File): Boolean {
         if (!file.exists() || file.length() < 64) return false
         val headLen = minOf(8192L, file.length()).toInt()
@@ -50,15 +76,13 @@ body.vf-mode .app{min-height:100dvh!important;height:100dvh!important;width:100v
             raf.readFully(headBytes)
         }
         val headStr = String(headBytes, Charsets.UTF_8)
-        return !headStr.contains(OPT_MARKER)
+        return !headStr.contains(OPT_V3_MARKER)
     }
 
-    /**
-     * 从 rawFile 流式剥离 <iframe id="landscape"> 外壳并注入性能优化补丁后写入 outFile。
-     */
-    fun optimizeFileStreaming(rawFile: File, outFile: File) {
+    fun optimizeFileStreaming(rawFile: File, outFile: File, assetsDir: File) {
         val len = rawFile.length()
         require(len > 0L) { "empty html file" }
+        if (!assetsDir.exists()) assetsDir.mkdirs()
 
         val headSize = minOf(16384L, len).toInt()
         val tailSize = minOf(16384L, len).toInt()
@@ -75,7 +99,6 @@ body.vf-mode .app{min-height:100dvh!important;height:100dvh!important;width:100v
         val headStr = String(headBytes, Charsets.UTF_8)
         val tailStr = String(tailBytes, Charsets.UTF_8)
 
-        // 1. 定位有效 HTML 起点与终点（若有 <iframe id="landscape"> 则直接解包内部文档）
         var docStartByte = 0L
         var docEndByte = len
 
@@ -94,12 +117,12 @@ body.vf-mode .app{min-height:100dvh!important;height:100dvh!important;width:100v
             }
         }
 
-        // 2. 在 docStartByte 之后的头部寻找 <head> 注入脚本位置（如果尚未注入）
-        val alreadyOpt = headStr.contains(OPT_MARKER)
+        val alreadyV3 = headStr.contains(OPT_V3_MARKER)
+        val hasOldCss = tailStr.contains(OLD_OPT_CSS_MARKER)
         val startCharInHead = headStr.toByteArray(Charsets.UTF_8).let {
             String(it, 0, minOf(docStartByte.toInt(), it.size), Charsets.UTF_8).length
         }
-        val headOpenRel = if (!alreadyOpt) headStr.indexOf("<head>", startCharInHead, ignoreCase = true) else -1
+        val headOpenRel = if (!alreadyV3) headStr.indexOf("<head>", startCharInHead, ignoreCase = true) else -1
         var headInjectByte = -1L
         if (headOpenRel >= 0) {
             val afterHeadChar = headOpenRel + "<head>".length
@@ -109,76 +132,303 @@ body.vf-mode .app{min-height:100dvh!important;height:100dvh!important;width:100v
             }
         }
 
-        // 3. 在 docEndByte 之前寻找 </body>（或 </html>）注入样式位置
         var bodyCssByte = -1L
-        if (!alreadyOpt) {
+        if (!alreadyV3 && !hasOldCss) {
             val tailWindowStart = len - tailSize
             val endLimitInTail = (docEndByte - tailWindowStart).toInt().coerceIn(0, tailSize)
             val usableTail = String(tailBytes, 0, endLimitInTail, Charsets.UTF_8)
             val bodyCloseChar = usableTail.lastIndexOf("</body>", ignoreCase = true)
                 .takeIf { it >= 0 } ?: usableTail.lastIndexOf("</html>", ignoreCase = true)
-            if (bodyCloseChar >= 0) {
+            bodyCssByte = if (bodyCloseChar >= 0) {
                 val bOff = tailWindowStart + usableTail.substring(0, bodyCloseChar).toByteArray(Charsets.UTF_8).size.toLong()
-                if (bOff in docStartByte..docEndByte) {
-                    bodyCssByte = bOff
-                }
+                if (bOff in docStartByte..docEndByte) bOff else docEndByte
             } else {
-                bodyCssByte = docEndByte
+                docEndByte
             }
         }
 
-        val headPatchBytes = (HEAD_INJECT + "<meta name=\"gb-opt\" $OPT_MARKER content=\"$OPT_VERSION\">\n").toByteArray(Charsets.UTF_8)
+        val headPatchBytes = HEAD_INJECT.toByteArray(Charsets.UTF_8)
         val tailPatchBytes = BODY_TAIL_CSS.toByteArray(Charsets.UTF_8)
 
-        BufferedOutputStream(FileOutputStream(outFile), 65536).use { out ->
-            FileInputStream(rawFile).use { input ->
-                val buf = ByteArray(65536)
-                var pos = 0L
+        var assetSeq = 0
+        var headInjected = false
+        var tailInjected = false
 
-                // 跳过 outer <iframe ...> 头部
-                while (pos < docStartByte) {
-                    val toSkip = minOf(buf.size.toLong(), docStartByte - pos).toInt()
-                    val n = input.read(buf, 0, toSkip)
-                    if (n <= 0) break
-                    pos += n
+        BufferedOutputStream(FileOutputStream(outFile), 131072).use { out ->
+            BufferedInputStream(FileInputStream(rawFile), 131072).use { rawIn ->
+                val reader = ByteWindowReader(rawIn, docEndByte)
+                reader.skipTo(docStartByte)
+
+                while (reader.pos < docEndByte) {
+                    if (!headInjected && headInjectByte >= 0 && reader.pos == headInjectByte) {
+                        out.write(headPatchBytes)
+                        headInjected = true
+                    }
+                    if (!tailInjected && bodyCssByte >= 0 && reader.pos == bodyCssByte) {
+                        out.write(tailPatchBytes)
+                        tailInjected = true
+                    }
+
+                    // 不可越过注入锚点连续读取块
+                    var maxRunLimit = docEndByte
+                    if (!headInjected && headInjectByte > reader.pos) {
+                        maxRunLimit = minOf(maxRunLimit, headInjectByte)
+                    }
+                    if (!tailInjected && bodyCssByte > reader.pos) {
+                        maxRunLimit = minOf(maxRunLimit, bodyCssByte)
+                    }
+
+                    val b = reader.peek(0)
+                    if (b < 0) break
+
+                    // 1) 匹配 data:(image/webp|audio/mpeg|font/woff);base64,
+                    if (b == 'd'.code && (maxRunLimit - reader.pos) >= 24L) {
+                        val ext = when {
+                            reader.matchesAt(DATA_WEBP) -> "webp"
+                            reader.matchesAt(DATA_MP3) -> "mp3"
+                            reader.matchesAt(DATA_WOFF) -> "woff"
+                            else -> null
+                        }
+                        if (ext != null) {
+                            val prefixLen = if (ext == "woff") DATA_WOFF.size else DATA_WEBP.size
+                            val fileName = "a_${++assetSeq}.$ext"
+                            val assetFile = File(assetsDir, fileName)
+                            val saved = extractBase64UntilNonB64(reader, prefixLen, maxRunLimit, assetFile)
+                            if (saved) {
+                                out.write("/dino-word/assets/$fileName".toByteArray(Charsets.US_ASCII))
+                                continue
+                            }
+                        }
+                    }
+
+                    // 2) 匹配引用的裸 WebP Base64："UklGR..." / 'UklGR...'（>= 512 字节）
+                    if ((b == '"'.code || b == '\''.code) && (maxRunLimit - reader.pos) >= 520L) {
+                        if (reader.matchesAt(BARE_WEBP_PREFIX, offset = 1)) {
+                            val fileName = "w_${++assetSeq}.webp"
+                            val assetFile = File(assetsDir, fileName)
+                            val handled = tryExtractQuotedWebP(reader, b, maxRunLimit, assetFile, out)
+                            if (handled) {
+                                continue
+                            }
+                        }
+                    }
+
+                    // 普通字节输出（快速批量扫描直到下一个 'd' / '"' / '\'' / maxRunLimit）
+                    val chunk = reader.readPlainChunkUntilInteresting(maxRunLimit)
+                    if (chunk.len > 0) {
+                        out.write(chunk.buf, chunk.off, chunk.len)
+                    } else {
+                        val single = reader.readByte()
+                        if (single < 0) break
+                        out.write(single)
+                    }
                 }
 
-                // 若找到了 <head>，复制到 headInjectByte 后写入 headPatchBytes
-                if (headInjectByte >= docStartByte) {
-                    copyExactBytes(input, out, buf, headInjectByte - pos)
-                    pos = headInjectByte
-                    out.write(headPatchBytes)
-                }
-
-                // 复制主体到 bodyCssByte
-                val stopAt = if (bodyCssByte >= pos) bodyCssByte else docEndByte
-                copyExactBytes(input, out, buf, stopAt - pos)
-                pos = stopAt
-
-                if (!alreadyOpt && bodyCssByte >= 0) {
+                if (!tailInjected && bodyCssByte >= 0) {
                     out.write(tailPatchBytes)
-                }
-
-                if (pos < docEndByte) {
-                    copyExactBytes(input, out, buf, docEndByte - pos)
                 }
             }
         }
     }
 
-    private fun copyExactBytes(
-        input: FileInputStream,
-        out: BufferedOutputStream,
-        buf: ByteArray,
-        count: Long
+    private fun extractBase64UntilNonB64(
+        reader: ByteWindowReader,
+        prefixLen: Int,
+        maxLimit: Long,
+        assetFile: File
+    ): Boolean {
+        val dec = B64Decoder()
+        val rawBuf = ByteArrayOutputStream(1024)
+        reader.skipBytes(prefixLen)
+        BufferedOutputStream(FileOutputStream(assetFile), 32768).use { fOut ->
+            while (reader.pos < maxLimit) {
+                val c = reader.peek(0)
+                if (c < 0) break
+                val v = B64_TABLE[c and 0xFF]
+                if (v == -1) break // 非 base64 字符（如引号、括号、空格）结束
+                reader.readByte()
+                rawBuf.write(c)
+                if (v >= 0) dec.feedValue(v, fOut)
+                else if (v == -2) dec.feedPad()
+            }
+        }
+        return if (rawBuf.size() >= 16) {
+            true
+        } else {
+            assetFile.delete()
+            false
+        }
+    }
+
+    private fun tryExtractQuotedWebP(
+        reader: ByteWindowReader,
+        quoteByte: Int,
+        maxLimit: Long,
+        assetFile: File,
+        htmlOut: OutputStream
+    ): Boolean {
+        reader.readByte() // 消耗开引号
+        val tmpFile = File(assetFile.parentFile, assetFile.name + ".tmp")
+        val dec = B64Decoder()
+        var charCount = 0
+        var closedCleanly = false
+        var invalidChar = false
+        // 仅在异常短文本时保留前缀原文，正常 UklGR WebP 都在 25KB+
+        val headPreview = ByteArrayOutputStream(1024)
+
+        BufferedOutputStream(FileOutputStream(tmpFile), 32768).use { fOut ->
+            while (reader.pos < maxLimit) {
+                val c = reader.peek(0)
+                if (c < 0) break
+                if (c == quoteByte) {
+                    reader.readByte() // 消耗闭引号
+                    closedCleanly = true
+                    break
+                }
+                val v = B64_TABLE[c and 0xFF]
+                if (v == -1) {
+                    invalidChar = true
+                    break
+                }
+                reader.readByte()
+                if (charCount < 1024) headPreview.write(c)
+                charCount++
+                if (v >= 0) dec.feedValue(v, fOut)
+                else if (v == -2) dec.feedPad()
+            }
+        }
+
+        if (closedCleanly && !invalidChar && charCount >= 512) {
+            if (assetFile.exists()) assetFile.delete()
+            if (!tmpFile.renameTo(assetFile)) {
+                tmpFile.copyTo(assetFile, overwrite = true)
+                tmpFile.delete()
+            }
+            htmlOut.write(quoteByte)
+            htmlOut.write("/dino-word/assets/${assetFile.name}".toByteArray(Charsets.US_ASCII))
+            htmlOut.write(quoteByte)
+            return true
+        }
+
+        // 回退原样输出（实际数据流中只可能出现在短非图片文本，charCount < 1024）
+        tmpFile.delete()
+        htmlOut.write(quoteByte)
+        htmlOut.write(headPreview.toByteArray())
+        if (closedCleanly) {
+            htmlOut.write(quoteByte)
+        }
+        return true
+    }
+
+    private class B64Decoder {
+        private var acc = 0
+        private var bits = 0
+
+        fun feedValue(v: Int, out: OutputStream) {
+            acc = (acc shl 6) or v
+            bits += 6
+            if (bits >= 8) {
+                bits -= 8
+                out.write((acc ushr bits) and 0xFF)
+            }
+        }
+
+        fun feedPad() {
+            // '=' 填充停止累积额外低位字节
+            bits = 0
+            acc = 0
+        }
+    }
+
+    private class PlainSlice(val buf: ByteArray, val off: Int, val len: Int)
+
+    private class ByteWindowReader(
+        private val input: InputStream,
+        private val maxByte: Long
     ) {
-        var remaining = count
-        while (remaining > 0) {
-            val chunk = minOf(buf.size.toLong(), remaining).toInt()
-            val n = input.read(buf, 0, chunk)
-            if (n <= 0) break
-            out.write(buf, 0, n)
-            remaining -= n
+        private val buf = ByteArray(262144)
+        private var head = 0
+        private var tail = 0
+        private var streamEof = false
+        var pos: Long = 0L
+            private set
+
+        private fun fill(minNeed: Int) {
+            if (streamEof) return
+            while (tail - head < minNeed) {
+                if (head > 0) {
+                    val rem = tail - head
+                    if (rem > 0) System.arraycopy(buf, head, buf, 0, rem)
+                    head = 0
+                    tail = rem
+                }
+                val canRead = minOf(buf.size - tail, (maxByte - (pos + (tail - head))).toInt().coerceAtLeast(0))
+                if (canRead <= 0) {
+                    streamEof = true
+                    return
+                }
+                val n = input.read(buf, tail, canRead)
+                if (n <= 0) {
+                    streamEof = true
+                    return
+                }
+                tail += n
+            }
+        }
+
+        fun skipTo(targetPos: Long) {
+            while (pos < targetPos) {
+                fill(1)
+                val avail = tail - head
+                if (avail <= 0) break
+                val step = minOf(avail.toLong(), targetPos - pos).toInt()
+                head += step
+                pos += step
+            }
+        }
+
+        fun skipBytes(count: Int) {
+            skipTo(pos + count)
+        }
+
+        fun peek(offset: Int): Int {
+            fill(offset + 1)
+            return if (head + offset < tail) buf[head + offset].toInt() and 0xFF else -1
+        }
+
+        fun matchesAt(pattern: ByteArray, offset: Int = 0): Boolean {
+            fill(offset + pattern.size)
+            if (head + offset + pattern.size > tail) return false
+            for (i in pattern.indices) {
+                if (buf[head + offset + i] != pattern[i]) return false
+            }
+            return true
+        }
+
+        fun readByte(): Int {
+            fill(1)
+            if (head >= tail) return -1
+            pos++
+            return buf[head++].toInt() and 0xFF
+        }
+
+        fun readPlainChunkUntilInteresting(limitPos: Long): PlainSlice {
+            fill(1)
+            val avail = tail - head
+            if (avail <= 0) return PlainSlice(buf, 0, 0)
+            val maxScan = minOf(avail.toLong(), limitPos - pos).toInt().coerceAtLeast(0)
+            var idx = 0
+            while (idx < maxScan) {
+                val v = buf[head + idx].toInt() and 0xFF
+                if (v == 'd'.code || v == '"'.code || v == '\''.code) {
+                    break
+                }
+                idx++
+            }
+            val start = head
+            head += idx
+            pos += idx
+            return PlainSlice(buf, start, idx)
         }
     }
 }

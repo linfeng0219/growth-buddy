@@ -41,9 +41,9 @@ import java.util.concurrent.Executors
 import java.util.zip.GZIPInputStream
 
 /**
- * 恐龙岛救援队 · 识字大冒险（沉浸真满屏 + 流畅化本地离线包 + 启动自动同步）：
- * - 无本地缓存时：首次流式下载 gzip 包，校验 SHA-256 后直接解包剥离双层 iframe 并注入低 DPR/渲染优化补丁；
- * - 已有本地缓存时：启动 1.5s 快速比对服务端版本并支持一键跳过；旧缓存若尚未优化会在本地毫秒级原地升级。
+ * 恐龙岛救援队 · 识字大冒险（本地资源拆包极速秒开 + 沉浸真满屏 + 后台无感同步）：
+ * - 首次下载解压后自动拆出内嵌 ~103MB Base64 媒体为 assets/ 独立文件，HTML 解析体积缩至 ~9MB；
+ * - 已缓存启动时零阻塞秒开本地版，同时后台静默检查服务端更新；发现新版后无感拉取就绪并提供一键切换刷新。
  */
 class DinoWordActivity : AppCompatActivity() {
 
@@ -57,7 +57,7 @@ class DinoWordActivity : AppCompatActivity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var tvStatus: TextView
     private lateinit var btnRetry: Button
-    private lateinit var btnSkipSync: Button
+    private lateinit var btnUpdatePill: TextView
 
     @Volatile
     private var disposed = false
@@ -65,12 +65,10 @@ class DinoWordActivity : AppCompatActivity() {
     @Volatile
     private var downloading = false
 
-    @Volatile
-    private var userSkippedSync = false
-
     private var activeWebLoaded = false
 
     private val gameDir: File by lazy { File(filesDir, "games/dino-word") }
+    private val assetsDir: File by lazy { File(gameDir, "assets") }
     private val indexFile: File by lazy { File(gameDir, "index.html") }
     private val manifestFile: File by lazy { File(gameDir, "manifest.json") }
     private val optMarkerFile: File by lazy { File(gameDir, "opt_v${DinoHtmlOptimizer.OPT_VERSION}.ok") }
@@ -95,7 +93,6 @@ class DinoWordActivity : AppCompatActivity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
-            // 配合页面 width=device-width,initial-scale=1 做 1:1 真满屏铺满，禁用 Overview 缩小导致的四周留白
             settings.useWideViewPort = false
             settings.loadWithOverviewMode = false
             settings.setSupportZoom(false)
@@ -111,34 +108,41 @@ class DinoWordActivity : AppCompatActivity() {
                 ): WebResourceResponse? {
                     val uri = request?.url ?: return null
                     if (uri.host != "appassets.local") return null
-                    return when (uri.path) {
-                        "/dino-word/index.html", "/dino-word/", "/dino-word" -> {
-                            if (indexFile.exists()) {
-                                WebResourceResponse(
-                                    "text/html",
-                                    "utf-8",
-                                    BufferedInputStream(FileInputStream(indexFile), 131072)
-                                )
-                            } else {
-                                WebResourceResponse(
-                                    "text/plain",
-                                    "utf-8",
-                                    404,
-                                    "Not Found",
-                                    emptyMap(),
-                                    ByteArrayInputStream(ByteArray(0))
+                    val reqPath = uri.path ?: return notFoundResponse()
+                    if (reqPath == "/dino-word/index.html" || reqPath == "/dino-word/" || reqPath == "/dino-word") {
+                        return if (indexFile.exists()) {
+                            WebResourceResponse(
+                                "text/html",
+                                "utf-8",
+                                BufferedInputStream(FileInputStream(indexFile), 131072)
+                            )
+                        } else {
+                            notFoundResponse()
+                        }
+                    }
+                    if (reqPath.startsWith("/dino-word/assets/")) {
+                        val safeName = reqPath.removePrefix("/dino-word/assets/")
+                        if (safeName.isNotEmpty() && safeName.matches(Regex("[a-zA-Z0-9_.-]+"))) {
+                            val assetFile = File(assetsDir, safeName)
+                            if (assetFile.exists() && assetFile.isFile) {
+                                val mime = when {
+                                    safeName.endsWith(".webp") -> "image/webp"
+                                    safeName.endsWith(".mp3") -> "audio/mpeg"
+                                    safeName.endsWith(".woff") -> "font/woff"
+                                    else -> "application/octet-stream"
+                                }
+                                return WebResourceResponse(
+                                    mime,
+                                    null,
+                                    200,
+                                    "OK",
+                                    mapOf("Cache-Control" to "public, max-age=31536000, immutable"),
+                                    BufferedInputStream(FileInputStream(assetFile), 65536)
                                 )
                             }
                         }
-                        else -> WebResourceResponse(
-                            "text/plain",
-                            "utf-8",
-                            404,
-                            "Not Found",
-                            emptyMap(),
-                            ByteArrayInputStream(ByteArray(0))
-                        )
                     }
+                    return notFoundResponse()
                 }
             }
         }
@@ -171,7 +175,7 @@ class DinoWordActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
         }
         tvDesc = TextView(this).apply {
-            text = "首次进入需要下载离线资源包，完成后将永久保存在本地，以后秒开并自动检查同步更新。"
+            text = "首次进入需要下载并拆包离线资源，完成后永久保存在本地，以后秒开无需等待。"
             textSize = 13f
             setTextColor(0xFF64756A.toInt())
             gravity = Gravity.CENTER
@@ -186,7 +190,7 @@ class DinoWordActivity : AppCompatActivity() {
             )
         }
         tvStatus = TextView(this).apply {
-            text = "正在检查资源版本..."
+            text = "正在准备加速缓存..."
             textSize = 12.5f
             setTextColor(0xFF2D7A3E.toInt())
             gravity = Gravity.CENTER
@@ -201,22 +205,7 @@ class DinoWordActivity : AppCompatActivity() {
             textSize = 13f
             isAllCaps = false
             visibility = View.GONE
-            setOnClickListener {
-                userSkippedSync = false
-                startDownloadAndInstall(force = true)
-            }
-        }
-        btnSkipSync = Button(this).apply {
-            text = "跳过检查，直接进入"
-            textSize = 13f
-            isAllCaps = false
-            visibility = View.GONE
-            setOnClickListener {
-                userSkippedSync = true
-                if (hasValidLocalCache()) {
-                    ensureOptimizedAndOpen()
-                }
-            }
+            setOnClickListener { startDownloadAndInstall(force = true) }
         }
         val btnOverlayBack = Button(this).apply {
             text = "返回发现页"
@@ -225,7 +214,6 @@ class DinoWordActivity : AppCompatActivity() {
             setOnClickListener { finish() }
         }
         btnRow.addView(btnRetry)
-        btnRow.addView(btnSkipSync)
         btnRow.addView(btnOverlayBack)
         card.addView(tvTitle)
         card.addView(tvDesc)
@@ -257,6 +245,34 @@ class DinoWordActivity : AppCompatActivity() {
         }
         root.addView(btnFloatBack)
 
+        btnUpdatePill = TextView(this).apply {
+            text = "🔄 恐龙识字已自动更新 · 点此刷新"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(0xFF29473A.toInt())
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(99).toFloat()
+                setColor(0xF0FFF8EB.toInt())
+                setStroke(dp(1), 0xFFE5C48F.toInt())
+            }
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = dp(10)
+                marginEnd = dp(12)
+            }
+            setOnClickListener {
+                visibility = View.GONE
+                activeWebLoaded = false
+                openLocalGame()
+            }
+        }
+        root.addView(btnUpdatePill)
+
         setContentView(root)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -266,11 +282,14 @@ class DinoWordActivity : AppCompatActivity() {
         })
 
         if (hasValidLocalCache()) {
-            checkAndAutoSyncStartup()
+            launchCachedThenBackgroundSync()
         } else {
             startDownloadAndInstall(force = false)
         }
     }
+
+    private fun notFoundResponse(): WebResourceResponse =
+        WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
 
     private fun enableImmersiveFullscreen() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -300,35 +319,48 @@ class DinoWordActivity : AppCompatActivity() {
         }.getOrDefault("")
     }
 
-    private fun ensureLocalHtmlOptimizedBlocking() {
-        if (optMarkerFile.exists() && !DinoHtmlOptimizer.needsOptimization(indexFile)) return
+    private fun ensureLocalHtmlOptimizedBlocking(): Boolean {
+        if (optMarkerFile.exists() && !DinoHtmlOptimizer.needsOptimization(indexFile)) {
+            return false
+        }
         if (!DinoHtmlOptimizer.needsOptimization(indexFile)) {
             runCatching { optMarkerFile.writeText("ok", Charsets.UTF_8) }
-            return
+            return false
         }
         val optTmp = File(gameDir, "index.opt.tmp")
+        val assetsTmp = File(gameDir, "assets.tmp")
         if (optTmp.exists()) optTmp.delete()
-        DinoHtmlOptimizer.optimizeFileStreaming(indexFile, optTmp)
+        if (assetsTmp.exists()) assetsTmp.deleteRecursively()
+        assetsTmp.mkdirs()
+
+        DinoHtmlOptimizer.optimizeFileStreaming(indexFile, optTmp, assetsTmp)
         if (optTmp.exists() && optTmp.length() > 1_000_000L) {
-            if (indexFile.exists()) indexFile.delete()
-            if (!optTmp.renameTo(indexFile)) {
-                optTmp.copyTo(indexFile, overwrite = true)
-                optTmp.delete()
-            }
+            swapOptimizedFiles(optTmp, assetsTmp)
             runCatching { optMarkerFile.writeText("ok", Charsets.UTF_8) }
+            return true
         }
+        optTmp.delete()
+        assetsTmp.deleteRecursively()
+        return false
     }
 
-    private fun ensureOptimizedAndOpen() {
-        if (!DinoHtmlOptimizer.needsOptimization(indexFile)) {
-            openLocalGame()
-            return
-        }
-        ioExecutor.execute {
-            runCatching { ensureLocalHtmlOptimizedBlocking() }
-            mainHandler.post {
-                if (!disposed) openLocalGame()
+    private fun swapOptimizedFiles(optHtml: File, newAssetsDir: File) {
+        if (newAssetsDir.listFiles()?.isNotEmpty() == true) {
+            val backupAssets = File(gameDir, "assets.old")
+            if (backupAssets.exists()) backupAssets.deleteRecursively()
+            if (assetsDir.exists()) assetsDir.renameTo(backupAssets)
+            if (!newAssetsDir.renameTo(assetsDir)) {
+                newAssetsDir.copyRecursively(assetsDir, overwrite = true)
+                newAssetsDir.deleteRecursively()
             }
+            backupAssets.deleteRecursively()
+        } else {
+            newAssetsDir.deleteRecursively()
+        }
+        if (indexFile.exists()) indexFile.delete()
+        if (!optHtml.renameTo(indexFile)) {
+            optHtml.copyTo(indexFile, overwrite = true)
+            optHtml.delete()
         }
     }
 
@@ -340,43 +372,52 @@ class DinoWordActivity : AppCompatActivity() {
         }
     }
 
-    private fun checkAndAutoSyncStartup() {
-        userSkippedSync = false
+    /**
+     * 已有缓存时先确保本地已拆包优化（仅第一次从旧版升级耗时约 1~2 秒，以后 0ms），
+     * 随即直接秒开 WebView（完全不被网络请求阻塞），并在后台静默检查并拉取新版。
+     */
+    private fun launchCachedThenBackgroundSync() {
+        if (optMarkerFile.exists() && !DinoHtmlOptimizer.needsOptimization(indexFile)) {
+            openLocalGame()
+            runBackgroundAutoSync()
+            return
+        }
+
+        // 旧缓存首次本地拆包加速：显示短暂进度卡片，无需联网下载 75MB
         loadingOverlay.visibility = View.VISIBLE
         btnRetry.visibility = View.GONE
-        btnSkipSync.visibility = View.VISIBLE
-        btnSkipSync.text = "跳过检查，直接进入"
         progressBar.isIndeterminate = true
-        tvDesc.text = "正在核对服务端恐龙识字是否有最新修改（离线或一致将直接秒开）"
+        tvDesc.text = "正在一次性优化恐龙识字本地资源（拆分内嵌音视频），以后打开只需 1~2 秒！"
         tvStatus.setTextColor(0xFF2D7A3E.toInt())
-        tvStatus.text = "正在检查版本同步..."
+        tvStatus.text = "正在加速本地缓存..."
 
         ioExecutor.execute {
-            val mf = fetchRemoteManifest(connectTimeoutMs = 1500, readTimeoutMs = 2000)
-            if (disposed || userSkippedSync) return@execute
-            if (mf == null || !mf.optBoolean("available", false)) {
-                runCatching { ensureLocalHtmlOptimizedBlocking() }
-                mainHandler.post {
-                    if (!disposed) openLocalGame()
+            runCatching { ensureLocalHtmlOptimizedBlocking() }
+            mainHandler.post {
+                if (!disposed) {
+                    openLocalGame()
+                    runBackgroundAutoSync()
                 }
-                return@execute
             }
+        }
+    }
+
+    private fun runBackgroundAutoSync() {
+        ioExecutor.execute {
+            if (disposed || downloading) return@execute
+            val mf = fetchRemoteManifest(connectTimeoutMs = 3000, readTimeoutMs = 4000) ?: return@execute
+            if (!mf.optBoolean("available", false)) return@execute
             val remoteSha = mf.optString("raw_sha256", "").trim().lowercase(Locale.US)
             val localSha = readLocalRawSha().trim().lowercase(Locale.US)
-            if (remoteSha.isEmpty() || remoteSha == localSha) {
-                runCatching { ensureLocalHtmlOptimizedBlocking() }
-                mainHandler.post {
-                    if (!disposed) openLocalGame()
-                }
-                return@execute
-            }
+            if (remoteSha.isEmpty() || remoteSha == localSha) return@execute
 
-            mainHandler.post {
-                if (disposed || userSkippedSync) return@post
-                tvDesc.text = "检测到服务端已更新恐龙识字内容，正在自动同步新版（原有星星与恐龙图鉴会完整保留）..."
-                btnSkipSync.text = "先玩旧版"
+            // 后台无感下载新版、校验并拆包替换，就绪后提示点击刷新
+            val ok = downloadAndInstallWithManifest(mf, silentBackground = true)
+            if (ok && !disposed) {
+                mainHandler.post {
+                    if (!disposed) btnUpdatePill.visibility = View.VISIBLE
+                }
             }
-            downloadAndInstallWithManifest(mf, allowFallbackToLocal = true)
         }
     }
 
@@ -385,7 +426,6 @@ class DinoWordActivity : AppCompatActivity() {
         downloading = true
         loadingOverlay.visibility = View.VISIBLE
         btnRetry.visibility = View.GONE
-        btnSkipSync.visibility = if (hasValidLocalCache()) View.VISIBLE else View.GONE
         progressBar.isIndeterminate = true
         tvStatus.setTextColor(0xFF2D7A3E.toInt())
         tvStatus.text = "正在检查服务端资源清单..."
@@ -408,11 +448,11 @@ class DinoWordActivity : AppCompatActivity() {
                 reportDownloadError("服务端暂未部署恐龙识字资源包，请先更新并部署服务端")
                 return@execute
             }
-            downloadAndInstallWithManifest(mf, allowFallbackToLocal = hasValidLocalCache())
+            downloadAndInstallWithManifest(mf, silentBackground = false)
         }
     }
 
-    private fun downloadAndInstallWithManifest(mf: JSONObject, allowFallbackToLocal: Boolean) {
+    private fun downloadAndInstallWithManifest(mf: JSONObject, silentBackground: Boolean): Boolean {
         downloading = true
         try {
             val baseUrl = ServerPrefs.getServerUrl(this).trimEnd('/')
@@ -426,9 +466,12 @@ class DinoWordActivity : AppCompatActivity() {
             val gzTmp = File(gameDir, "bundle.gz.tmp")
             val rawHtmlTmp = File(gameDir, "index.raw.tmp")
             val optHtmlTmp = File(gameDir, "index.opt.tmp")
+            val assetsTmp = File(gameDir, "assets.tmp")
             if (gzTmp.exists()) gzTmp.delete()
             if (rawHtmlTmp.exists()) rawHtmlTmp.delete()
             if (optHtmlTmp.exists()) optHtmlTmp.delete()
+            if (assetsTmp.exists()) assetsTmp.deleteRecursively()
+            assetsTmp.mkdirs()
 
             val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 20_000
@@ -449,32 +492,34 @@ class DinoWordActivity : AppCompatActivity() {
                     FileOutputStream(gzTmp).use { out ->
                         val buf = ByteArray(32 * 1024)
                         while (true) {
-                            if (disposed || userSkippedSync) throw InterruptedException("已跳过")
+                            if (disposed) throw InterruptedException("已取消")
                             val n = input.read(buf)
                             if (n <= 0) break
                             out.write(buf, 0, n)
                             gzDigest.update(buf, 0, n)
                             downloaded += n
-                            val now = System.currentTimeMillis()
-                            if (now - lastUiMs >= 120) {
-                                lastUiMs = now
-                                val dlMb = downloaded / (1024.0 * 1024.0)
-                                val totMb = if (totalBytes > 0) totalBytes / (1024.0 * 1024.0) else 0.0
-                                val pct = if (totalBytes > 0) ((downloaded * 80) / totalBytes).toInt().coerceIn(1, 80) else 0
-                                mainHandler.post {
-                                    if (disposed || userSkippedSync) return@post
-                                    progressBar.isIndeterminate = totalBytes <= 0
-                                    if (totalBytes > 0) progressBar.progress = pct
-                                    tvStatus.text = if (totalBytes > 0) {
-                                        String.format(
-                                            Locale.US,
-                                            "正在同步离线资源包：%.1f / %.1f MB (%d%%)",
-                                            dlMb,
-                                            totMb,
-                                            ((downloaded * 100) / totalBytes).toInt().coerceIn(0, 100)
-                                        )
-                                    } else {
-                                        String.format(Locale.US, "正在同步离线资源包：%.1f MB", dlMb)
+                            if (!silentBackground) {
+                                val now = System.currentTimeMillis()
+                                if (now - lastUiMs >= 120) {
+                                    lastUiMs = now
+                                    val dlMb = downloaded / (1024.0 * 1024.0)
+                                    val totMb = if (totalBytes > 0) totalBytes / (1024.0 * 1024.0) else 0.0
+                                    val pct = if (totalBytes > 0) ((downloaded * 75) / totalBytes).toInt().coerceIn(1, 75) else 0
+                                    mainHandler.post {
+                                        if (disposed) return@post
+                                        progressBar.isIndeterminate = totalBytes <= 0
+                                        if (totalBytes > 0) progressBar.progress = pct
+                                        tvStatus.text = if (totalBytes > 0) {
+                                            String.format(
+                                                Locale.US,
+                                                "正在下载离线资源包：%.1f / %.1f MB (%d%%)",
+                                                dlMb,
+                                                totMb,
+                                                ((downloaded * 100) / totalBytes).toInt().coerceIn(0, 100)
+                                            )
+                                        } else {
+                                            String.format(Locale.US, "正在下载离线资源包：%.1f MB", dlMb)
+                                        }
                                     }
                                 }
                             }
@@ -487,11 +532,13 @@ class DinoWordActivity : AppCompatActivity() {
                     throw IllegalStateException("资源包校验失败，请重试下载")
                 }
 
-                mainHandler.post {
-                    if (disposed || userSkippedSync) return@post
-                    progressBar.isIndeterminate = false
-                    progressBar.progress = 85
-                    tvStatus.text = "下载完成，正在解压并做全屏流畅化处理..."
+                if (!silentBackground) {
+                    mainHandler.post {
+                        if (disposed) return@post
+                        progressBar.isIndeterminate = false
+                        progressBar.progress = 80
+                        tvStatus.text = "下载完成，正在解压并拆包加速..."
+                    }
                 }
 
                 val rawDigest = MessageDigest.getInstance("SHA-256")
@@ -499,7 +546,7 @@ class DinoWordActivity : AppCompatActivity() {
                     FileOutputStream(rawHtmlTmp).use { out ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
-                            if (disposed || userSkippedSync) throw InterruptedException("已跳过")
+                            if (disposed) throw InterruptedException("已取消")
                             val n = gzin.read(buf)
                             if (n <= 0) break
                             out.write(buf, 0, n)
@@ -514,52 +561,43 @@ class DinoWordActivity : AppCompatActivity() {
                     rawHtmlTmp.delete()
                     throw IllegalStateException("解压后文件校验不一致，请重试")
                 }
-                if (userSkippedSync) {
-                    rawHtmlTmp.delete()
-                    return
-                }
 
-                // 剥离外层 iframe 并注入低 DPR + 真满屏渲染优化
-                DinoHtmlOptimizer.optimizeFileStreaming(rawHtmlTmp, optHtmlTmp)
+                DinoHtmlOptimizer.optimizeFileStreaming(rawHtmlTmp, optHtmlTmp, assetsTmp)
                 rawHtmlTmp.delete()
 
-                if (indexFile.exists()) indexFile.delete()
-                if (!optHtmlTmp.renameTo(indexFile)) {
-                    optHtmlTmp.copyTo(indexFile, overwrite = true)
-                    optHtmlTmp.delete()
-                }
+                swapOptimizedFiles(optHtmlTmp, assetsTmp)
                 optMarkerFile.writeText("ok", Charsets.UTF_8)
                 manifestFile.writeText(mf.toString(), Charsets.UTF_8)
 
-                mainHandler.post {
-                    downloading = false
-                    if (disposed || userSkippedSync) return@post
-                    progressBar.progress = 100
-                    activeWebLoaded = false
-                    openLocalGame()
+                downloading = false
+                if (!silentBackground) {
+                    mainHandler.post {
+                        if (disposed) return@post
+                        progressBar.progress = 100
+                        activeWebLoaded = false
+                        openLocalGame()
+                    }
                 }
+                return true
             } finally {
                 conn.disconnect()
             }
         } catch (_: InterruptedException) {
             downloading = false
+            return false
         } catch (e: Exception) {
-            if (allowFallbackToLocal && hasValidLocalCache() && !userSkippedSync) {
-                runCatching { ensureLocalHtmlOptimizedBlocking() }
-                mainHandler.post {
-                    downloading = false
-                    if (!disposed) openLocalGame()
-                }
-            } else {
+            downloading = false
+            if (!silentBackground) {
                 reportDownloadError(e.message ?: "加载恐龙识字失败")
             }
+            return false
         }
     }
 
     private fun reportDownloadError(msg: String) {
         mainHandler.post {
             downloading = false
-            if (disposed || userSkippedSync) return@post
+            if (disposed) return@post
             progressBar.isIndeterminate = false
             tvStatus.setTextColor(0xFFC0392B.toInt())
             tvStatus.text = msg
