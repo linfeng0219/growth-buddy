@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -23,6 +24,9 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
@@ -37,10 +41,9 @@ import java.util.concurrent.Executors
 import java.util.zip.GZIPInputStream
 
 /**
- * 恐龙岛救援队 · 识字大冒险（外置服务端资源包 + 本地持久化缓存 + 启动自动同步）：
- * - 无本地缓存时：首次流式下载 gzip 包，校验 SHA-256 并解压保存至 filesDir；
- * - 已有本地缓存时：启动时先做 1.5s 快速哈希校验，哈希一致或离线直接秒开本地版，
- *   检测到服务端已更新内容时自动下载新版覆盖缓存再进入（localStorage 存档完整保留）。
+ * 恐龙岛救援队 · 识字大冒险（沉浸真满屏 + 流畅化本地离线包 + 启动自动同步）：
+ * - 无本地缓存时：首次流式下载 gzip 包，校验 SHA-256 后直接解包剥离双层 iframe 并注入低 DPR/渲染优化补丁；
+ * - 已有本地缓存时：启动 1.5s 快速比对服务端版本并支持一键跳过；旧缓存若尚未优化会在本地毫秒级原地升级。
  */
 class DinoWordActivity : AppCompatActivity() {
 
@@ -70,10 +73,12 @@ class DinoWordActivity : AppCompatActivity() {
     private val gameDir: File by lazy { File(filesDir, "games/dino-word") }
     private val indexFile: File by lazy { File(gameDir, "index.html") }
     private val manifestFile: File by lazy { File(gameDir, "manifest.json") }
+    private val optMarkerFile: File by lazy { File(gameDir, "opt_v${DinoHtmlOptimizer.OPT_VERSION}.ok") }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableImmersiveFullscreen()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val root = FrameLayout(this).apply {
@@ -86,11 +91,16 @@ class DinoWordActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
             setBackgroundColor(0xFFEAF0DE.toInt())
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
-            settings.useWideViewPort = true
-            settings.loadWithOverviewMode = true
+            // 配合页面 width=device-width,initial-scale=1 做 1:1 真满屏铺满，禁用 Overview 缩小导致的四周留白
+            settings.useWideViewPort = false
+            settings.loadWithOverviewMode = false
+            settings.setSupportZoom(false)
+            settings.builtInZoomControls = false
+            settings.displayZoomControls = false
             settings.allowFileAccess = false
             settings.cacheMode = WebSettings.LOAD_DEFAULT
             webChromeClient = WebChromeClient()
@@ -107,7 +117,7 @@ class DinoWordActivity : AppCompatActivity() {
                                 WebResourceResponse(
                                     "text/html",
                                     "utf-8",
-                                    BufferedInputStream(FileInputStream(indexFile), 65536)
+                                    BufferedInputStream(FileInputStream(indexFile), 131072)
                                 )
                             } else {
                                 WebResourceResponse(
@@ -204,7 +214,7 @@ class DinoWordActivity : AppCompatActivity() {
             setOnClickListener {
                 userSkippedSync = true
                 if (hasValidLocalCache()) {
-                    openLocalGame()
+                    ensureOptimizedAndOpen()
                 }
             }
         }
@@ -225,7 +235,6 @@ class DinoWordActivity : AppCompatActivity() {
         loadingOverlay.addView(card)
         root.addView(loadingOverlay)
 
-        // 悬浮返回按钮，不遮挡游戏内容
         val btnFloatBack = TextView(this).apply {
             text = "← 返回"
             textSize = 12.5f
@@ -263,6 +272,23 @@ class DinoWordActivity : AppCompatActivity() {
         }
     }
 
+    private fun enableImmersiveFullscreen() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) enableImmersiveFullscreen()
+    }
+
     private fun hasValidLocalCache(): Boolean {
         return indexFile.exists() && indexFile.length() > 1_000_000L
     }
@@ -272,6 +298,38 @@ class DinoWordActivity : AppCompatActivity() {
         return runCatching {
             JSONObject(manifestFile.readText(Charsets.UTF_8)).optString("raw_sha256", "")
         }.getOrDefault("")
+    }
+
+    private fun ensureLocalHtmlOptimizedBlocking() {
+        if (optMarkerFile.exists() && !DinoHtmlOptimizer.needsOptimization(indexFile)) return
+        if (!DinoHtmlOptimizer.needsOptimization(indexFile)) {
+            runCatching { optMarkerFile.writeText("ok", Charsets.UTF_8) }
+            return
+        }
+        val optTmp = File(gameDir, "index.opt.tmp")
+        if (optTmp.exists()) optTmp.delete()
+        DinoHtmlOptimizer.optimizeFileStreaming(indexFile, optTmp)
+        if (optTmp.exists() && optTmp.length() > 1_000_000L) {
+            if (indexFile.exists()) indexFile.delete()
+            if (!optTmp.renameTo(indexFile)) {
+                optTmp.copyTo(indexFile, overwrite = true)
+                optTmp.delete()
+            }
+            runCatching { optMarkerFile.writeText("ok", Charsets.UTF_8) }
+        }
+    }
+
+    private fun ensureOptimizedAndOpen() {
+        if (!DinoHtmlOptimizer.needsOptimization(indexFile)) {
+            openLocalGame()
+            return
+        }
+        ioExecutor.execute {
+            runCatching { ensureLocalHtmlOptimizedBlocking() }
+            mainHandler.post {
+                if (!disposed) openLocalGame()
+            }
+        }
     }
 
     private fun openLocalGame() {
@@ -297,6 +355,7 @@ class DinoWordActivity : AppCompatActivity() {
             val mf = fetchRemoteManifest(connectTimeoutMs = 1500, readTimeoutMs = 2000)
             if (disposed || userSkippedSync) return@execute
             if (mf == null || !mf.optBoolean("available", false)) {
+                runCatching { ensureLocalHtmlOptimizedBlocking() }
                 mainHandler.post {
                     if (!disposed) openLocalGame()
                 }
@@ -305,6 +364,7 @@ class DinoWordActivity : AppCompatActivity() {
             val remoteSha = mf.optString("raw_sha256", "").trim().lowercase(Locale.US)
             val localSha = readLocalRawSha().trim().lowercase(Locale.US)
             if (remoteSha.isEmpty() || remoteSha == localSha) {
+                runCatching { ensureLocalHtmlOptimizedBlocking() }
                 mainHandler.post {
                     if (!disposed) openLocalGame()
                 }
@@ -332,6 +392,7 @@ class DinoWordActivity : AppCompatActivity() {
 
         ioExecutor.execute {
             if (!force && hasValidLocalCache()) {
+                runCatching { ensureLocalHtmlOptimizedBlocking() }
                 mainHandler.post {
                     downloading = false
                     openLocalGame()
@@ -363,9 +424,11 @@ class DinoWordActivity : AppCompatActivity() {
 
             if (!gameDir.exists()) gameDir.mkdirs()
             val gzTmp = File(gameDir, "bundle.gz.tmp")
-            val htmlTmp = File(gameDir, "index.html.tmp")
+            val rawHtmlTmp = File(gameDir, "index.raw.tmp")
+            val optHtmlTmp = File(gameDir, "index.opt.tmp")
             if (gzTmp.exists()) gzTmp.delete()
-            if (htmlTmp.exists()) htmlTmp.delete()
+            if (rawHtmlTmp.exists()) rawHtmlTmp.delete()
+            if (optHtmlTmp.exists()) optHtmlTmp.delete()
 
             val conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 20_000
@@ -428,12 +491,12 @@ class DinoWordActivity : AppCompatActivity() {
                     if (disposed || userSkippedSync) return@post
                     progressBar.isIndeterminate = false
                     progressBar.progress = 85
-                    tvStatus.text = "下载完成，正在解压并写入本地持久化缓存..."
+                    tvStatus.text = "下载完成，正在解压并做全屏流畅化处理..."
                 }
 
                 val rawDigest = MessageDigest.getInstance("SHA-256")
                 GZIPInputStream(BufferedInputStream(FileInputStream(gzTmp), 65536)).use { gzin ->
-                    FileOutputStream(htmlTmp).use { out ->
+                    FileOutputStream(rawHtmlTmp).use { out ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
                             if (disposed || userSkippedSync) throw InterruptedException("已跳过")
@@ -448,18 +511,24 @@ class DinoWordActivity : AppCompatActivity() {
 
                 val actualRawSha = rawDigest.digest().joinToString("") { "%02x".format(it) }
                 if (expectedRawSha.isNotEmpty() && actualRawSha != expectedRawSha) {
+                    rawHtmlTmp.delete()
                     throw IllegalStateException("解压后文件校验不一致，请重试")
                 }
                 if (userSkippedSync) {
-                    htmlTmp.delete()
+                    rawHtmlTmp.delete()
                     return
                 }
 
+                // 剥离外层 iframe 并注入低 DPR + 真满屏渲染优化
+                DinoHtmlOptimizer.optimizeFileStreaming(rawHtmlTmp, optHtmlTmp)
+                rawHtmlTmp.delete()
+
                 if (indexFile.exists()) indexFile.delete()
-                if (!htmlTmp.renameTo(indexFile)) {
-                    htmlTmp.copyTo(indexFile, overwrite = true)
-                    htmlTmp.delete()
+                if (!optHtmlTmp.renameTo(indexFile)) {
+                    optHtmlTmp.copyTo(indexFile, overwrite = true)
+                    optHtmlTmp.delete()
                 }
+                optMarkerFile.writeText("ok", Charsets.UTF_8)
                 manifestFile.writeText(mf.toString(), Charsets.UTF_8)
 
                 mainHandler.post {
@@ -476,6 +545,7 @@ class DinoWordActivity : AppCompatActivity() {
             downloading = false
         } catch (e: Exception) {
             if (allowFallbackToLocal && hasValidLocalCache() && !userSkippedSync) {
+                runCatching { ensureLocalHtmlOptimizedBlocking() }
                 mainHandler.post {
                     downloading = false
                     if (!disposed) openLocalGame()
@@ -524,6 +594,7 @@ class DinoWordActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        enableImmersiveFullscreen()
         webView.onResume()
     }
 
