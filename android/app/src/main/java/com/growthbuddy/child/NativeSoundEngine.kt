@@ -2,12 +2,16 @@ package com.growthbuddy.child
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.SoundPool
+import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
@@ -26,10 +30,13 @@ import kotlin.math.sin
 class NativeSoundEngine(context: Context) {
 
     private val appContext = context.applicationContext
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newSingleThreadExecutor()
 
     private val soundPool: SoundPool
     @Volatile private var muted: Boolean = false
+    @Volatile private var released: Boolean = false
 
     @Volatile private var sfxJumpTick = 0
     @Volatile private var sfxCountdown = 0
@@ -42,8 +49,16 @@ class NativeSoundEngine(context: Context) {
 
     private var tts: TextToSpeech? = null
     @Volatile private var ttsReady: Boolean = false
-    @Volatile private var ttsSupported: Boolean = false
+    @Volatile private var ttsFailedAllEngines: Boolean = false
     @Volatile private var pendingTtsText: String? = null
+    private var lastSpokenCleanText: String? = null
+    private var retriedUtteranceError: Boolean = false
+    private var rebindingAfterSpeakError: Boolean = false
+    private var utteranceSeq: Long = 0L
+    private var activeEnginePkg: String? = null
+    private var fallbackLangMissingEnginePkg: String? = null
+    private val triedEngines = LinkedHashSet<String>()
+    private var audioFocusReq: AudioFocusRequest? = null
     private var voicePlayer: MediaPlayer? = null
 
     init {
@@ -57,27 +72,78 @@ class NativeSoundEngine(context: Context) {
             .build()
 
         ioExecutor.execute { prepareAllWavEffects() }
+        initTtsEngine(enginePackage = null, allowEngineFallback = true)
+    }
 
-        tts = TextToSpeech(appContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                var res = tts?.setLanguage(Locale.SIMPLIFIED_CHINESE)
-                    ?: TextToSpeech.LANG_NOT_SUPPORTED
-                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    res = tts?.setLanguage(Locale.CHINESE) ?: TextToSpeech.LANG_NOT_SUPPORTED
+    private fun initTtsEngine(enginePackage: String?, allowEngineFallback: Boolean) {
+        if (released) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { initTtsEngine(enginePackage, allowEngineFallback) }
+            return
+        }
+        shutdownTtsInstanceOnly()
+        ttsReady = false
+
+        val holder = arrayOfNulls<TextToSpeech>(1)
+        val listener = TextToSpeech.OnInitListener { status ->
+            mainHandler.post {
+                val engine = holder[0] ?: return@post
+                if (released || tts !== engine) {
+                    runCatching {
+                        engine.stop()
+                        engine.shutdown()
+                    }
+                    return@post
                 }
-                if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-                    res = tts?.setLanguage(Locale.getDefault()) ?: TextToSpeech.LANG_NOT_SUPPORTED
+                val installedPkgs = runCatching {
+                    engine.engines?.mapNotNull { it.name }.orEmpty()
+                }.getOrDefault(emptyList())
+                val curPkg = enginePackage?.takeIf { it.isNotBlank() }
+                    ?: runCatching { engine.defaultEngine.orEmpty() }.getOrDefault("")
+
+                if (status != TextToSpeech.SUCCESS) {
+                    if (curPkg.isNotBlank()) triedEngines.add(curPkg)
+                    val nextPkg = if (allowEngineFallback) {
+                        TtsTextHelper.rankFallbackEngines(installedPkgs, triedEngines).firstOrNull()
+                    } else null
+                    if (nextPkg != null) {
+                        initTtsEngine(nextPkg, allowEngineFallback = true)
+                        return@post
+                    }
+                    val missingLangBackup = fallbackLangMissingEnginePkg
+                    if (allowEngineFallback && !missingLangBackup.isNullOrBlank() && missingLangBackup != curPkg) {
+                        initTtsEngine(missingLangBackup, allowEngineFallback = false)
+                        return@post
+                    }
+                    ttsFailedAllEngines = true
+                    ttsReady = false
+                    pendingTtsText = null
+                    return@post
                 }
-                ttsSupported = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
+
+                val hasExplicitChinese = configureChineseLanguageAndVoice(engine)
+                if (!hasExplicitChinese && allowEngineFallback) {
+                    if (curPkg.isNotBlank()) {
+                        if (fallbackLangMissingEnginePkg == null) {
+                            fallbackLangMissingEnginePkg = curPkg
+                        }
+                        triedEngines.add(curPkg)
+                    }
+                    val nextPkg = TtsTextHelper.rankFallbackEngines(installedPkgs, triedEngines).firstOrNull()
+                    if (nextPkg != null) {
+                        initTtsEngine(nextPkg, allowEngineFallback = true)
+                        return@post
+                    }
+                }
+
+                // 即使部分国产系统/云端 TTS 返回 LANG_MISSING_DATA，仍保留引擎并允许尝试播报，避免直接静默拦截
+                activeEnginePkg = curPkg.ifBlank { null }
+                ttsFailedAllEngines = false
                 ttsReady = true
-                tts?.setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                tts?.setPitch(1.12f)
-                tts?.setSpeechRate(1.14f)
+                retriedUtteranceError = false
+                rebindingAfterSpeakError = false
+                applySpeechSettings(engine)
+
                 val pending = pendingTtsText
                 pendingTtsText = null
                 if (!muted && !pending.isNullOrBlank()) {
@@ -85,7 +151,140 @@ class NativeSoundEngine(context: Context) {
                 }
             }
         }
+
+        val created = runCatching {
+            if (enginePackage.isNullOrBlank()) {
+                TextToSpeech(appContext, listener)
+            } else {
+                TextToSpeech(appContext, listener, enginePackage)
+            }
+        }.getOrNull()
+
+        if (created == null) {
+            if (!enginePackage.isNullOrBlank()) triedEngines.add(enginePackage)
+            ttsFailedAllEngines = true
+            ttsReady = false
+            return
+        }
+        holder[0] = created
+        tts = created
     }
+
+    private fun configureChineseLanguageAndVoice(engine: TextToSpeech): Boolean {
+        val candidateLocales = listOf(
+            Locale.SIMPLIFIED_CHINESE,
+            Locale.forLanguageTag("zh-CN"),
+            Locale.CHINESE,
+            Locale.TRADITIONAL_CHINESE
+        )
+        for (loc in candidateLocales) {
+            val res = runCatching { engine.setLanguage(loc) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+            if (res >= TextToSpeech.LANG_AVAILABLE) {
+                return true
+            }
+        }
+        val zhVoice = runCatching {
+            engine.voices
+                ?.filter { v ->
+                    val lang = v.locale?.language.orEmpty()
+                    lang.equals("zh", ignoreCase = true) || lang.equals("cmn", ignoreCase = true)
+                }
+                ?.sortedWith(
+                    compareBy<android.speech.tts.Voice>(
+                        { if (it.locale?.country.equals("CN", ignoreCase = true)) 0 else 1 },
+                        { if (!it.isNetworkConnectionRequired) 0 else 1 },
+                        { -it.quality }
+                    )
+                )
+                ?.firstOrNull()
+        }.getOrNull()
+        if (zhVoice != null) {
+            val setRes = runCatching { engine.setVoice(zhVoice) }.getOrDefault(TextToSpeech.ERROR)
+            if (setRes == TextToSpeech.SUCCESS) {
+                return true
+            }
+        }
+        runCatching { engine.setLanguage(Locale.getDefault()) }
+        return false
+    }
+
+    private fun applySpeechSettings(engine: TextToSpeech) {
+        runCatching {
+            engine.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            engine.setPitch(1.10f)
+            engine.setSpeechRate(1.10f)
+            engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                override fun onStart(utteranceId: String?) {}
+                override fun onDone(utteranceId: String?) {}
+                @Deprecated("Deprecated in Java")
+                override fun onError(utteranceId: String?) {
+                    handleUtteranceFailure()
+                }
+                override fun onError(utteranceId: String?, errorCode: Int) {
+                    handleUtteranceFailure()
+                }
+            })
+        }
+    }
+
+    private fun handleUtteranceFailure() {
+        mainHandler.post {
+            if (released || muted || retriedUtteranceError) return@post
+            val replay = lastSpokenCleanText ?: return@post
+            retriedUtteranceError = true
+            val cur = activeEnginePkg
+            if (!cur.isNullOrBlank()) triedEngines.add(cur)
+            val installedPkgs = runCatching {
+                tts?.engines?.mapNotNull { it.name }.orEmpty()
+            }.getOrDefault(emptyList())
+            val nextPkg = TtsTextHelper.rankFallbackEngines(installedPkgs, triedEngines).firstOrNull()
+            pendingTtsText = replay
+            initTtsEngine(nextPkg, allowEngineFallback = true)
+        }
+    }
+
+    private fun shutdownTtsInstanceOnly() {
+        val old = tts
+        tts = null
+        if (old != null) {
+            runCatching {
+                old.stop()
+                old.shutdown()
+            }
+        }
+    }
+
+    private fun requestSpeechAudioFocus() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = audioFocusReq ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                    .build()
+                    .also { audioFocusReq = it }
+                audioManager.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.requestAudioFocus(
+                    null,
+                    AudioManager.STREAM_MUSIC,
+                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                )
+            }
+        }
+    }
+
+    fun isMediaVolumeZero(): Boolean =
+        audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) <= 0
 
     fun setMuted(isMuted: Boolean) {
         muted = isMuted
@@ -98,7 +297,7 @@ class NativeSoundEngine(context: Context) {
 
     fun isMuted(): Boolean = muted
 
-    fun isTtsAvailable(): Boolean = ttsReady && ttsSupported
+    fun isTtsAvailable(): Boolean = !ttsFailedAllEngines && ttsReady
 
     fun playJumpTick() = playId(sfxJumpTick, 1.0f)
     fun playCountdown() = playId(sfxCountdown, 1.0f)
@@ -114,68 +313,76 @@ class NativeSoundEngine(context: Context) {
         speak(text, flush = flush, allowPreset = false)
 
     fun speak(text: String, flush: Boolean = true, allowPreset: Boolean = true): Boolean {
-        if (muted || text.isBlank()) return false
+        if (muted || text.isBlank() || released) return false
         if (allowPreset) {
             val builtIn = resolveBuiltInVoice(text)
             if (builtIn != null && playBuiltInVoice(builtIn)) {
                 return true
             }
         }
-        val clean = sanitizeTextForTts(text)
+        val clean = TtsTextHelper.sanitizeForTts(text)
         if (clean.isBlank()) return false
         if (flush) {
             stopVoicePlayer()
         }
-        if (!ttsReady) {
-            // 冷启动 TTS 初始化中：暂存最新一句，初始化就绪后立刻自动播报
+        if (ttsFailedAllEngines) {
+            // 若此前全引擎初始化失败，后台触发一次重新探测，避免用户在系统开启 TTS 后仍需重启 App
+            triedEngines.clear()
+            fallbackLangMissingEnginePkg = null
+            ttsFailedAllEngines = false
+            pendingTtsText = clean
+            initTtsEngine(enginePackage = null, allowEngineFallback = true)
+            return false
+        }
+        if (!ttsReady || tts == null) {
+            // 冷启动或切换引擎初始化中：暂存最新一句，初始化就绪后立刻自动播报
             pendingTtsText = clean
             return true
         }
-        if (!ttsSupported) return false
         return speakTtsNow(clean, flush)
     }
 
     private fun speakTtsNow(cleanText: String, flush: Boolean): Boolean {
+        if (released || muted) return false
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { speakTtsNow(cleanText, flush) }
+            return true
+        }
+        val engine = tts
+        if (engine == null) {
+            pendingTtsText = cleanText
+            initTtsEngine(enginePackage = null, allowEngineFallback = true)
+            return true
+        }
         if (flush) {
             stopVoicePlayer()
-            tts?.stop()
+            runCatching { engine.stop() }
         }
+        requestSpeechAudioFocus()
+        lastSpokenCleanText = cleanText
+        val chunks = TtsTextHelper.splitIntoChunks(cleanText, maxChunkLen = 120)
+        if (chunks.isEmpty()) return false
+
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
         }
-        val mode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-        val res = tts?.speak(cleanText, mode, params, "gb_${SystemClock.elapsedRealtime()}")
-        return res == TextToSpeech.SUCCESS
-    }
-
-    private fun sanitizeTextForTts(raw: String): String {
-        val sb = StringBuilder()
-        var i = 0
-        while (i < raw.length) {
-            val cp = raw.codePointAt(i)
-            val charCount = Character.charCount(cp)
-            if (cp == '℃'.code) {
-                sb.append("摄氏度")
-                i += charCount
-                continue
+        for (i in chunks.indices) {
+            val mode = if (flush && i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val res = runCatching {
+                engine.speak(chunks[i], mode, params, "gb_${++utteranceSeq}")
+            }.getOrDefault(TextToSpeech.ERROR)
+            if (res != TextToSpeech.SUCCESS) {
+                if (!rebindingAfterSpeakError) {
+                    rebindingAfterSpeakError = true
+                    pendingTtsText = cleanText
+                    initTtsEngine(enginePackage = null, allowEngineFallback = true)
+                    return true
+                }
+                return false
             }
-            val keep = (cp in 0x4E00..0x9FFF) ||
-                (cp in 0x3400..0x4DBF) ||
-                (cp in 'a'.code..'z'.code) ||
-                (cp in 'A'.code..'Z'.code) ||
-                (cp in '0'.code..'9'.code) ||
-                cp == ' '.code || cp == '\n'.code ||
-                cp == '，'.code || cp == '。'.code || cp == '！'.code || cp == '？'.code ||
-                cp == '、'.code || cp == '：'.code || cp == '；'.code || cp == '~'.code ||
-                cp == ','.code || cp == '.'.code || cp == '!'.code || cp == '?'.code ||
-                cp == ':'.code || cp == '-'.code || cp == '%'.code || cp == '/'.code
-            if (keep) {
-                sb.appendCodePoint(cp)
-            }
-            i += charCount
         }
-        return sb.toString().replace(Regex("\\s+"), " ").trim()
+        return true
     }
 
     private fun resolveBuiltInVoice(text: String): String? {
@@ -366,10 +573,12 @@ class NativeSoundEngine(context: Context) {
     }
 
     fun release() {
+        released = true
+        pendingTtsText = null
+        mainHandler.removeCallbacksAndMessages(null)
         stopVoicePlayer()
         soundPool.release()
-        tts?.stop()
-        tts?.shutdown()
+        shutdownTtsInstanceOnly()
         ioExecutor.shutdownNow()
     }
 

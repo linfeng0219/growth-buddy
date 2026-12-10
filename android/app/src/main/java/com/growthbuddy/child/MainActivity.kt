@@ -575,7 +575,13 @@ class MainActivity : AppCompatActivity() {
             if (sound.isMuted()) {
                 Toast.makeText(this, "当前已静音，点右上角声音图标即可开启", Toast.LENGTH_SHORT).show()
             } else if (!sound.speak(txt, flush = true, allowPreset = !lastBubbleIsDynamic)) {
-                Toast.makeText(this, "当前设备暂未开启中文语音播报，已为你保留文字显示", Toast.LENGTH_SHORT).show()
+                Toast.makeText(
+                    this,
+                    "未检测到可用的系统中文语音引擎，请在系统设置「文字转语音」中开启后重试",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else if (sound.isMediaVolumeZero()) {
+                Toast.makeText(this, "当前手机媒体音量为 0，调高音量即可听到语音哦", Toast.LENGTH_SHORT).show()
             }
         }
         binding.btnPetChat.setOnClickListener { showPetAiChatDialog() }
@@ -3099,7 +3105,9 @@ class MainActivity : AppCompatActivity() {
             lastBubbleIsDynamic = true
             binding.tvBubble.text = sleepLine
             if (!sound.isMuted()) {
-                sound.speakDynamic(sleepLine)
+                if (!sound.speakDynamic(sleepLine)) {
+                    Toast.makeText(this, "未检测到可用的系统语音引擎，已为你保留文字显示", Toast.LENGTH_SHORT).show()
+                }
             }
             onComplete?.invoke()
             return
@@ -3126,7 +3134,15 @@ class MainActivity : AppCompatActivity() {
             binding.tvBubble.text = reply
             binding.petStageView.triggerPatAnimation()
             if (!sound.isMuted()) {
-                sound.speakDynamic(reply)
+                if (!sound.speakDynamic(reply)) {
+                    Toast.makeText(
+                        this,
+                        "未检测到可用的系统中文语音引擎，请在系统设置「文字转语音」中开启",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else if (sound.isMediaVolumeZero()) {
+                    Toast.makeText(this, "当前手机媒体音量为 0，调高音量即可听到宠物说话哦", Toast.LENGTH_SHORT).show()
+                }
             }
             onComplete?.invoke()
         }
