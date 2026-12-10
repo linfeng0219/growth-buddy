@@ -112,7 +112,7 @@ class NativeSoundEngine(context: Context) {
                     }
                     val missingLangBackup = fallbackLangMissingEnginePkg
                     if (allowEngineFallback && !missingLangBackup.isNullOrBlank() && missingLangBackup != curPkg) {
-                        initTtsEngine(missingLangBackup, allowEngineFallback = false)
+                        initTtsEngine(if (missingLangBackup == "__DEFAULT__") null else missingLangBackup, allowEngineFallback = false)
                         return@post
                     }
                     ttsFailedAllEngines = true
@@ -123,15 +123,20 @@ class NativeSoundEngine(context: Context) {
 
                 val hasExplicitChinese = configureChineseLanguageAndVoice(engine)
                 if (!hasExplicitChinese && allowEngineFallback) {
+                    if (fallbackLangMissingEnginePkg == null) {
+                        fallbackLangMissingEnginePkg = if (enginePackage.isNullOrBlank()) "__DEFAULT__" else curPkg
+                    }
                     if (curPkg.isNotBlank()) {
-                        if (fallbackLangMissingEnginePkg == null) {
-                            fallbackLangMissingEnginePkg = curPkg
-                        }
                         triedEngines.add(curPkg)
                     }
                     val nextPkg = TtsTextHelper.rankFallbackEngines(installedPkgs, triedEngines).firstOrNull()
                     if (nextPkg != null) {
                         initTtsEngine(nextPkg, allowEngineFallback = true)
+                        return@post
+                    }
+                    val backupPkg = fallbackLangMissingEnginePkg
+                    if (!backupPkg.isNullOrBlank() && !enginePackage.isNullOrBlank()) {
+                        initTtsEngine(if (backupPkg == "__DEFAULT__") null else backupPkg, allowEngineFallback = false)
                         return@post
                     }
                 }
@@ -314,6 +319,8 @@ class NativeSoundEngine(context: Context) {
 
     fun speak(text: String, flush: Boolean = true, allowPreset: Boolean = true): Boolean {
         if (muted || text.isBlank() || released) return false
+        retriedUtteranceError = false
+        rebindingAfterSpeakError = false
         if (allowPreset) {
             val builtIn = resolveBuiltInVoice(text)
             if (builtIn != null && playBuiltInVoice(builtIn)) {
