@@ -27,6 +27,7 @@ data class ChildInfo(
     val avatarUrl: String,
     val petName: String,
     val xp: Int,
+    val activePetXp: Int = 0,
     val level: Int,
     val coupons: Int,
     val activeCompanion: String?,
@@ -76,6 +77,8 @@ data class ChildPet(
     val petHealth: String = "normal",
     val healProgress: Int = 0,
     val healTarget: Int = 0,
+    val xp: Int = 0,
+    val level: Int = 0,
     val adoptedDate: String,
     val createdAt: Long = 0L
 )
@@ -419,6 +422,8 @@ object GrowthMeta {
                     petHealth = pt.optString("pet_health", "normal").ifBlank { "normal" },
                     healProgress = pt.optInt("heal_progress", 0),
                     healTarget = pt.optInt("heal_target", 0),
+                    xp = pt.optInt("xp", 0),
+                    level = pt.optInt("level", levelForXp(pt.optInt("xp", 0))),
                     adoptedDate = pt.optString("adopted_date", ""),
                     createdAt = pt.optLong("created_at", 0L)
                 )
@@ -443,7 +448,8 @@ object GrowthMeta {
                 avatarUrl = childObj.optString("avatar_url", ""),
                 petName = childObj.optString("pet_name", "").ifEmpty { activePet?.petName ?: "" },
                 xp = childObj.optInt("xp", 0),
-                level = childObj.optInt("level", levelForXp(childObj.optInt("xp", 0))),
+                activePetXp = activePet?.xp ?: childObj.optInt("active_pet_xp", 0),
+                level = activePet?.level ?: childObj.optInt("level", levelForXp(childObj.optInt("active_pet_xp", 0))),
                 coupons = childObj.optInt("coupons", 0),
                 activeCompanion = comp,
                 activePetId = childObj.optString("active_pet_id", "").ifEmpty { activePet?.id ?: "" },

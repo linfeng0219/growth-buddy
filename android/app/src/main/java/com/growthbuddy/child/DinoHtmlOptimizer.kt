@@ -20,18 +20,22 @@ import java.io.RandomAccessFile
  */
 object DinoHtmlOptimizer {
 
-    const val OPT_VERSION = 3
+    const val OPT_VERSION = 4
 
-    private const val OPT_V3_MARKER = "data-gb-opt=\"3\""
+    private const val OPT_V4_MARKER = "data-gb-opt=\"4\""
     private const val OLD_OPT_CSS_MARKER = "id=\"gb-android-opt\""
 
     private const val HEAD_INJECT =
-        "<meta name=\"gb-opt\" $OPT_V3_MARKER>\n" +
-            "<script>(function(){if(window.__gbDinoOpt3)return;window.__gbDinoOpt3=1;" +
-            "try{var d=window.devicePixelRatio||1;if(d>1.25){Object.defineProperty(window,\"devicePixelRatio\",{configurable:true,get:function(){return 1.25;}});}}catch(e){}" +
-            "try{var desc=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,\"src\");" +
-            "if(desc&&desc.set){Object.defineProperty(HTMLImageElement.prototype,\"src\",{configurable:true,get:function(){return desc.get.call(this);},set:function(v){if(typeof v===\"string\"){var i=v.indexOf(\"/dino-word/assets/\");if(i>0&&v.indexOf(\"data:\")===0){v=\"https://appassets.local\"+v.slice(i);}}return desc.set.call(this,v);}});}" +
-            "if(typeof window.fetch===\"function\"){var origF=window.fetch;window.fetch=function(u,o){if(typeof u===\"string\"){var i=u.indexOf(\"/dino-word/assets/\");if(i>0&&u.indexOf(\"data:\")===0){u=\"https://appassets.local\"+u.slice(i);}}return origF.call(this,u,o);};}" +
+        "<meta name=\"gb-opt\" $OPT_V4_MARKER>\n" +
+            "<script>(function(){if(window.__gbDinoOpt4)return;window.__gbDinoOpt4=1;" +
+            "try{var sw=window.screen?Math.max(screen.width||0,screen.height||0):0;var cap=(sw>=900)?1.0:1.25;var d=window.devicePixelRatio||1;if(d>cap){Object.defineProperty(window,\"devicePixelRatio\",{configurable:true,get:function(){return cap;}});}}catch(e){}" +
+            "function rw(v){if(typeof v===\"string\"){var i=v.indexOf(\"/dino-word/assets/\");if(i===0||(i>0&&v.indexOf(\"data:\")===0)){return \"https://appassets.local\"+v.slice(i);}}return v;}" +
+            "try{var idesc=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,\"src\");" +
+            "if(idesc&&idesc.set){Object.defineProperty(HTMLImageElement.prototype,\"src\",{configurable:true,get:function(){return idesc.get.call(this);},set:function(v){return idesc.set.call(this,rw(v));}});}" +
+            "var mdesc=typeof HTMLMediaElement!==\"undefined\"&&Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,\"src\");" +
+            "if(mdesc&&mdesc.set){Object.defineProperty(HTMLMediaElement.prototype,\"src\",{configurable:true,get:function(){return mdesc.get.call(this);},set:function(v){return mdesc.set.call(this,rw(v));}});}" +
+            "if(typeof window.Audio===\"function\"){var OrigAudio=window.Audio;window.Audio=function(s){return arguments.length?new OrigAudio(rw(s)):new OrigAudio();};window.Audio.prototype=OrigAudio.prototype;}" +
+            "if(typeof window.fetch===\"function\"){var origF=window.fetch;window.fetch=function(u,o){return origF.call(this,rw(u),o);};}" +
             "}catch(e){}})();</script>\n"
 
     private const val BODY_TAIL_CSS = """
@@ -76,7 +80,7 @@ body.vf-mode .app{min-height:100dvh!important;height:100dvh!important;width:100v
             raf.readFully(headBytes)
         }
         val headStr = String(headBytes, Charsets.UTF_8)
-        return !headStr.contains(OPT_V3_MARKER)
+        return !headStr.contains(OPT_V4_MARKER)
     }
 
     fun optimizeFileStreaming(rawFile: File, outFile: File, assetsDir: File) {
@@ -117,12 +121,12 @@ body.vf-mode .app{min-height:100dvh!important;height:100dvh!important;width:100v
             }
         }
 
-        val alreadyV3 = headStr.contains(OPT_V3_MARKER)
+        val alreadyV4 = headStr.contains(OPT_V4_MARKER)
         val hasOldCss = tailStr.contains(OLD_OPT_CSS_MARKER)
         val startCharInHead = headStr.toByteArray(Charsets.UTF_8).let {
             String(it, 0, minOf(docStartByte.toInt(), it.size), Charsets.UTF_8).length
         }
-        val headOpenRel = if (!alreadyV3) headStr.indexOf("<head>", startCharInHead, ignoreCase = true) else -1
+        val headOpenRel = if (!alreadyV4) headStr.indexOf("<head>", startCharInHead, ignoreCase = true) else -1
         var headInjectByte = -1L
         if (headOpenRel >= 0) {
             val afterHeadChar = headOpenRel + "<head>".length
@@ -133,7 +137,7 @@ body.vf-mode .app{min-height:100dvh!important;height:100dvh!important;width:100v
         }
 
         var bodyCssByte = -1L
-        if (!alreadyV3 && !hasOldCss) {
+        if (!alreadyV4 && !hasOldCss) {
             val tailWindowStart = len - tailSize
             val endLimitInTail = (docEndByte - tailWindowStart).toInt().coerceIn(0, tailSize)
             val usableTail = String(tailBytes, 0, endLimitInTail, Charsets.UTF_8)
@@ -195,7 +199,7 @@ body.vf-mode .app{min-height:100dvh!important;height:100dvh!important;width:100v
                             val assetFile = File(assetsDir, fileName)
                             val saved = extractBase64UntilNonB64(reader, prefixLen, maxRunLimit, assetFile)
                             if (saved) {
-                                out.write("/dino-word/assets/$fileName".toByteArray(Charsets.US_ASCII))
+                                out.write("https://appassets.local/dino-word/assets/$fileName".toByteArray(Charsets.US_ASCII))
                                 continue
                             }
                         }

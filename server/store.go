@@ -222,6 +222,7 @@ func (s *Store) initSchema() error {
 			pet_health TEXT NOT NULL DEFAULT 'normal',
 			heal_progress INTEGER NOT NULL DEFAULT 0,
 			last_health_date TEXT NOT NULL DEFAULT '',
+			xp INTEGER NOT NULL DEFAULT 0,
 			adopted_date TEXT NOT NULL DEFAULT '',
 			created_at INTEGER NOT NULL
 		);
@@ -602,6 +603,7 @@ func (s *Store) initSchema() error {
 		{"child_pets", "pet_health", "pet_health TEXT NOT NULL DEFAULT 'normal'"},
 		{"child_pets", "heal_progress", "heal_progress INTEGER NOT NULL DEFAULT 0"},
 		{"child_pets", "last_health_date", "last_health_date TEXT NOT NULL DEFAULT ''"},
+		{"child_pets", "xp", "xp INTEGER NOT NULL DEFAULT 0"},
 		{"tasks", "icon_url", "icon_url TEXT NOT NULL DEFAULT ''"},
 		{"tasks", "task_type", "task_type TEXT NOT NULL DEFAULT 'normal'"},
 		{"tasks", "duration_sec", "duration_sec INTEGER NOT NULL DEFAULT 60"},
@@ -681,6 +683,9 @@ func (s *Store) initSchema() error {
 			}
 		}
 		if err := s.migrateChildPetsLocked(tx); err != nil {
+			return err
+		}
+		if err := s.migrateChildPetXPLocked(tx); err != nil {
 			return err
 		}
 		if err := s.migrateDiscoverModuleLocked(tx, "migrated_discover_health_v1", "health"); err != nil {
@@ -1014,10 +1019,56 @@ func (s *Store) migrateDiscoverModuleLocked(tx *Tx, settingKey, moduleID string)
 	return err
 }
 
+func (s *Store) migrateChildPetXPLocked(tx *Tx) error {
+	var done string
+	_ = tx.QueryRow("SELECT value FROM system_settings WHERE key = 'migrated_child_pet_xp_v1'", func(r SQLiteRow) error {
+		done = strings.TrimSpace(r.String(0))
+		return nil
+	})
+	if done == "1" {
+		return nil
+	}
+	type kidXP struct {
+		id string
+		xp int
+	}
+	kids := make([]kidXP, 0)
+	_ = tx.Query("SELECT id, xp FROM children WHERE xp > 0", func(r SQLiteRow) error {
+		kids = append(kids, kidXP{id: r.String(0), xp: r.Int(1)})
+		return nil
+	})
+	for _, k := range kids {
+		var maxPetXP int
+		_ = tx.QueryRow("SELECT COALESCE(MAX(xp), 0) FROM child_pets WHERE child_id = ?", func(r SQLiteRow) error {
+			maxPetXP = r.Int(0)
+			return nil
+		}, k.id)
+		if maxPetXP > 0 {
+			continue
+		}
+		var firstPetID string
+		_ = tx.QueryRow("SELECT id FROM child_pets WHERE child_id = ? ORDER BY created_at ASC LIMIT 1", func(r SQLiteRow) error {
+			firstPetID = r.String(0)
+			return nil
+		}, k.id)
+		if firstPetID != "" {
+			if _, err := tx.Exec("UPDATE child_pets SET xp = ? WHERE id = ?", k.xp, firstPetID); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.Exec(
+		`INSERT INTO system_settings (key, value, updated_at) VALUES ('migrated_child_pet_xp_v1', '1', ?)
+		 ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = excluded.updated_at`,
+		nowMs(),
+	)
+	return err
+}
+
 func (s *Store) listChildPetsLocked(tx *Tx, familyID, childID, childName string) ([]ChildPetDTO, *ChildPetDTO) {
 	pets := make([]ChildPetDTO, 0)
 	_ = tx.Query(
-		"SELECT id, child_id, species_id, pet_name, is_custom_name, is_active, pet_health, heal_progress, adopted_date, created_at FROM child_pets WHERE child_id = ? ORDER BY created_at ASC",
+		"SELECT id, child_id, species_id, pet_name, is_custom_name, is_active, pet_health, heal_progress, COALESCE(xp, 0), adopted_date, created_at FROM child_pets WHERE child_id = ? ORDER BY created_at ASC",
 		func(r SQLiteRow) error {
 			spID := strings.TrimSpace(r.String(2))
 			if spID == "" {
@@ -1031,6 +1082,10 @@ func (s *Store) listChildPetsLocked(tx *Tx, familyID, childID, childName string)
 			if h == "" {
 				h = "normal"
 			}
+			petXP := r.Int(8)
+			if petXP < 0 {
+				petXP = 0
+			}
 			pets = append(pets, ChildPetDTO{
 				ID:           r.String(0),
 				ChildID:      r.String(1),
@@ -1041,8 +1096,10 @@ func (s *Store) listChildPetsLocked(tx *Tx, familyID, childID, childName string)
 				PetHealth:    h,
 				HealProgress: r.Int(7),
 				HealTarget:   healTargetForHealth(h),
-				AdoptedDate:  r.String(8),
-				CreatedAt:    r.Int64(9),
+				XP:           petXP,
+				Level:        LevelForXP(petXP),
+				AdoptedDate:  r.String(9),
+				CreatedAt:    r.Int64(10),
 			})
 			return nil
 		}, childID,
@@ -1256,6 +1313,8 @@ type ChildPetDTO struct {
 	PetHealth    string `json:"pet_health"`
 	HealProgress int    `json:"heal_progress"`
 	HealTarget   int    `json:"heal_target"`
+	XP           int    `json:"xp"`
+	Level        int    `json:"level"`
 	AdoptedDate  string `json:"adopted_date"`
 	CreatedAt    int64  `json:"created_at"`
 }
@@ -1280,6 +1339,8 @@ type ChildSummaryDTO struct {
 	ActivePetID         string            `json:"active_pet_id"`
 	NeedsStarterPet     bool              `json:"needs_starter_pet"`
 	XP                  int               `json:"xp"`
+	ActivePetXP         int               `json:"active_pet_xp"`
+	Level               int               `json:"level"`
 	Coupons             int               `json:"coupons"`
 	ActiveCompanion     *string           `json:"active_companion"`
 	Muted               bool              `json:"muted"`
@@ -1793,8 +1854,12 @@ func (s *Store) getChildStateLocked(tx *Tx, familyID, childID, todayStr string) 
 		child.PetHealth = activePet.PetHealth
 		child.HealProgress = activePet.HealProgress
 		child.HealTarget = activePet.HealTarget
+		child.ActivePetXP = activePet.XP
+		child.Level = LevelForXP(activePet.XP)
 		child.NeedsStarterPet = false
 	} else {
+		child.ActivePetXP = 0
+		child.Level = 0
 		child.NeedsStarterPet = true
 	}
 	var unreadLetters int
@@ -2225,13 +2290,33 @@ func (s *Store) CheckinTask(familyID, childID, taskID, todayStr string, actualCo
 			actualDuration = &dur
 		}
 
-		prevLv := LevelForXP(curXP)
 		s.syncChildHealthLocked(tx, childID, todayStr)
+		var prevPetXP int
+		hasPet := false
+		_ = tx.QueryRow(
+			"SELECT COALESCE(xp, 0) FROM child_pets WHERE child_id = ? ORDER BY is_active DESC, created_at ASC LIMIT 1",
+			func(r SQLiteRow) error {
+				prevPetXP = r.Int(0)
+				hasPet = true
+				return nil
+			}, childID,
+		)
+		prevLv := 0
+		if hasPet {
+			prevLv = LevelForXP(prevPetXP)
+		} else {
+			prevLv = LevelForXP(curXP)
+		}
 		newXP, healUsed, grownXP, _, _, err := s.applyEarnedPointsLocked(tx, childID, task.Pts)
 		if err != nil {
 			return err
 		}
-		newLv := LevelForXP(newXP)
+		newLv := prevLv
+		if hasPet {
+			newLv = LevelForXP(prevPetXP + grownXP)
+		} else {
+			newLv = LevelForXP(newXP)
+		}
 		logID := GenID("log_")
 
 		if _, err := tx.Exec(
@@ -2852,11 +2937,13 @@ func (s *Store) ChooseStarterPet(familyID, childID, speciesID string, mystery bo
 			PetHealth:    "normal",
 			HealProgress: 0,
 			HealTarget:   0,
+			XP:           0,
+			Level:        0,
 			AdoptedDate:  todayStr,
 			CreatedAt:    nowMs(),
 		}
 		if _, err := tx.Exec(
-			"INSERT INTO child_pets (id, child_id, species_id, pet_name, is_custom_name, is_active, pet_health, heal_progress, last_health_date, adopted_date, created_at) VALUES (?, ?, ?, ?, ?, 1, 'normal', 0, ?, ?, ?)",
+			"INSERT INTO child_pets (id, child_id, species_id, pet_name, is_custom_name, is_active, pet_health, heal_progress, last_health_date, xp, adopted_date, created_at) VALUES (?, ?, ?, ?, ?, 1, 'normal', 0, ?, 0, ?, ?)",
 			newPet.ID, newPet.ChildID, newPet.SpeciesID, newPet.PetName, isCustom, todayStr, newPet.AdoptedDate, newPet.CreatedAt,
 		); err != nil {
 			return err
@@ -2971,11 +3058,13 @@ func (s *Store) AdoptSpecies(familyID, childID, speciesID string, mystery bool, 
 			PetHealth:    "normal",
 			HealProgress: 0,
 			HealTarget:   0,
+			XP:           0,
+			Level:        0,
 			AdoptedDate:  todayStr,
 			CreatedAt:    nowMs(),
 		}
 		if _, err := tx.Exec(
-			"INSERT INTO child_pets (id, child_id, species_id, pet_name, is_custom_name, is_active, pet_health, heal_progress, last_health_date, adopted_date, created_at) VALUES (?, ?, ?, ?, ?, ?, 'normal', 0, ?, ?, ?)",
+			"INSERT INTO child_pets (id, child_id, species_id, pet_name, is_custom_name, is_active, pet_health, heal_progress, last_health_date, xp, adopted_date, created_at) VALUES (?, ?, ?, ?, ?, ?, 'normal', 0, ?, 0, ?, ?)",
 			newPet.ID, newPet.ChildID, newPet.SpeciesID, newPet.PetName, isCustom, isAct, todayStr, newPet.AdoptedDate, newPet.CreatedAt,
 		); err != nil {
 			return err
@@ -3126,17 +3215,19 @@ func (s *Store) TakePolaroid(familyID, childID string, avatarIdx int, noteText, 
 		_, activePet := s.listChildPetsLocked(tx, familyID, childID, childName)
 		petRef := "main"
 		petSnapName := ""
+		petLv := 0
 		if activePet != nil {
 			if activePet.SpeciesID != "" {
 				petRef = activePet.SpeciesID
 			}
 			petSnapName = activePet.PetName
+			petLv = LevelForXP(activePet.XP)
 		}
 		id := GenID("pho_")
 		note := truncateRunes(strings.TrimSpace(noteText), 24)
 		if _, err := tx.Exec(
 			"INSERT INTO polaroids (id, family_id, child_id, avatar_idx, avatar_data, pet_ref, pet_name, pet_lv, photo_date, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-			id, familyID, childID, kidAvatarIdx, kidAvatarData, petRef, petSnapName, LevelForXP(xp), todayStr, note, nowMs(),
+			id, familyID, childID, kidAvatarIdx, kidAvatarData, petRef, petSnapName, petLv, todayStr, note, nowMs(),
 		); err != nil {
 			return err
 		}
@@ -3337,6 +3428,8 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 			activePetID := ""
 			petHealth := "normal"
 			healProg := 0
+			activePetXP := 0
+			petLv := 0
 			var activeSp *string
 			needsStarter := true
 			if activePet != nil {
@@ -3344,6 +3437,8 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 				activePetID = activePet.ID
 				petHealth = activePet.PetHealth
 				healProg = activePet.HealProgress
+				activePetXP = activePet.XP
+				petLv = LevelForXP(activePet.XP)
 				sp := activePet.SpeciesID
 				activeSp = &sp
 				needsStarter = false
@@ -3362,7 +3457,8 @@ func (s *Store) GetParentOverview(familyID, parentID, todayStr string) (map[stri
 				"needs_starter_pet":    needsStarter,
 				"pets":                 pets,
 				"xp":                   c.xp,
-				"level":                LevelForXP(c.xp),
+				"active_pet_xp":        activePetXP,
+				"level":                petLv,
 				"coupons":              c.coupons,
 				"pet_health":           petHealth,
 				"heal_progress":        healProg,
@@ -4429,12 +4525,14 @@ func (s *Store) GetAdminOverview(todayStr string) (map[string]any, error) {
 		_ = tx.Query(`
 			SELECT id, family_id, name, avatar_idx, LENGTH(avatar_data) > 0, avatar_updated_at, username, password_hash, password_plain, pin,
 			       COALESCE((SELECT cp.pet_name FROM child_pets cp WHERE cp.child_id = children.id ORDER BY cp.is_active DESC, cp.created_at ASC LIMIT 1), ''),
-			       xp, coupons, created_at
+			       xp, coupons, created_at,
+			       COALESCE((SELECT cp.xp FROM child_pets cp WHERE cp.child_id = children.id ORDER BY cp.is_active DESC, cp.created_at ASC LIMIT 1), 0)
 			FROM children ORDER BY created_at ASC
 		`, func(r SQLiteRow) error {
 			cid := r.String(0)
 			fid := r.String(1)
 			xp := r.Int(11)
+			petXP := r.Int(14)
 			childrenByFam[fid] = append(childrenByFam[fid], map[string]any{
 				"id":             cid,
 				"family_id":      fid,
@@ -4447,7 +4545,8 @@ func (s *Store) GetAdminOverview(todayStr string) (map[string]any, error) {
 				"has_pin":        r.String(9) != "",
 				"pet_name":       r.String(10),
 				"xp":             xp,
-				"level":          LevelForXP(xp),
+				"active_pet_xp":  petXP,
+				"level":          LevelForXP(petXP),
 				"coupons":        r.Int(12),
 				"today_checkins": todayCountMap[cid],
 				"created_at":     r.Int64(13),

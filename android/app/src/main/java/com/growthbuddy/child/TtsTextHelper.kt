@@ -76,7 +76,7 @@ object TtsTextHelper {
      */
     fun splitIntoChunks(cleanText: String, maxChunkLen: Int = 120): List<String> {
         val text = cleanText.trim()
-        if (text.isEmpty()) return emptyList()
+        if (text.isEmpty() || !containsSpeakableChar(text)) return emptyList()
         if (text.length <= maxChunkLen) return listOf(text)
 
         val chunks = mutableListOf<String>()
@@ -85,7 +85,7 @@ object TtsTextHelper {
             val remaining = text.length - start
             if (remaining <= maxChunkLen) {
                 val tail = text.substring(start).trim()
-                if (tail.isNotEmpty()) chunks.add(tail)
+                if (tail.isNotEmpty() && containsSpeakableChar(tail)) chunks.add(tail)
                 break
             }
             val limit = (start + maxChunkLen).coerceAtMost(text.length)
@@ -110,10 +110,20 @@ object TtsTextHelper {
                 splitPos = limit
             }
             val part = text.substring(start, splitPos).trim()
-            if (part.isNotEmpty()) chunks.add(part)
+            if (part.isNotEmpty() && containsSpeakableChar(part)) {
+                chunks.add(part)
+            }
             start = splitPos
         }
         return chunks
+    }
+
+    private fun containsSpeakableChar(s: String): Boolean {
+        for (i in s.indices) {
+            val ch = s[i]
+            if (ch.isLetterOrDigit()) return true
+        }
+        return false
     }
 
     /**

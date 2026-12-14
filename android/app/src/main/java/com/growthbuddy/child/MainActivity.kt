@@ -1007,9 +1007,21 @@ class MainActivity : AppCompatActivity() {
         }.getOrDefault(false)
     }
 
+    private fun activePetLevelAndXp(st: ChildState?): Pair<Int, Int> {
+        if (st == null) return 0 to 0
+        val activePet = GrowthMeta.findActivePet(st.pets, st.child.activePetId)
+        if (activePet != null) {
+            return activePet.level.coerceIn(0, 5) to activePet.xp.coerceAtLeast(0)
+        }
+        if (st.child.needsStarterPet || st.pets.isEmpty()) {
+            return 0 to 0
+        }
+        return st.child.level.coerceIn(0, 5) to st.child.activePetXp.coerceAtLeast(0)
+    }
+
     private fun renderAll(st: ChildState) {
         val c = st.child
-        val lv = GrowthMeta.levelForXp(c.xp)
+        val (lv, petXp) = activePetLevelAndXp(st)
         val lvSpec = GrowthMeta.LEVELS[lv]
         val asleep = isAsleep(st.logs)
         val activePet = GrowthMeta.findActivePet(st.pets, c.activePetId)
@@ -1131,18 +1143,18 @@ class MainActivity : AppCompatActivity() {
 
         val totalDays = st.logs.map { it.checkinDate }.toSet().size
         val doneCount = st.tasks.count { st.todayDoneIds.contains(it.id) || (st.todayTaskCounts[it.id] ?: 0) >= it.effectiveMaxCheckins() }
-        binding.tvStatsRow.text = "陪伴 $totalDays 天 · 今日已完成 $doneCount/${st.tasks.size} · 成长值 ${c.xp}"
+        binding.tvStatsRow.text = "陪伴 $totalDays 天 · 今日已完成 $doneCount/${st.tasks.size} · 累计成长值 ${c.xp}"
         binding.tvTodayBadge.text = "$doneCount/${st.tasks.size}"
 
-        // XP 进度条
-        binding.tvXpLeft.text = "成长值 ${c.xp}"
+        // XP 进度条（以当前出战宠物的独立成长值为准，新领养蛋从 0 起步）
+        binding.tvXpLeft.text = "伙伴成长值 $petXp"
         val nextLv = GrowthMeta.LEVELS.getOrNull(lv + 1)
         if (nextLv != null) {
             val base = lvSpec.xp
             val span = (nextLv.xp - base).coerceAtLeast(1)
-            val pct = (((c.xp - base) * 100) / span).coerceIn(0, 100)
+            val pct = (((petXp - base) * 100) / span).coerceIn(0, 100)
             binding.xpProgress.progress = pct
-            binding.tvXpRight.text = "距「${nextLv.name}」还差 ${(nextLv.xp - c.xp).coerceAtLeast(0)}"
+            binding.tvXpRight.text = "距「${nextLv.name}」还差 ${(nextLv.xp - petXp).coerceAtLeast(0)}"
         } else {
             binding.xpProgress.progress = 100
             binding.tvXpRight.text = "已达最高阶段守护兽！"
@@ -1506,7 +1518,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun launchTaskFocus(t: TaskItem) {
         val st = state
-        val lv = st?.let { GrowthMeta.levelForXp(it.child.xp) } ?: 0
+        val (lv, _) = activePetLevelAndXp(st)
         val asleep = st?.let { isAsleep(it.logs) } ?: false
         val activePet = st?.let { GrowthMeta.findActivePet(it.pets, it.child.activePetId) }
         val activeComp = st?.let { s -> s.catalog.find { it.id == (activePet?.speciesId ?: s.child.activeCompanion) } }
@@ -1938,7 +1950,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun launchFreeFocus() {
         val st = state
-        val lv = st?.let { GrowthMeta.levelForXp(it.child.xp) } ?: 0
+        val (lv, _) = activePetLevelAndXp(st)
         val asleep = st?.let { isAsleep(it.logs) } ?: false
         val activePet = st?.let { GrowthMeta.findActivePet(it.pets, it.child.activePetId) }
         val activeComp = st?.let { s -> s.catalog.find { it.id == (activePet?.speciesId ?: s.child.activeCompanion) } }
@@ -1956,7 +1968,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun launchAdventure(task: TaskItem? = null) {
         val st = state
-        val lv = st?.let { GrowthMeta.levelForXp(it.child.xp) } ?: 0
+        val (lv, _) = activePetLevelAndXp(st)
         val asleep = st?.let { isAsleep(it.logs) } ?: false
         val activePet = st?.let { GrowthMeta.findActivePet(it.pets, it.child.activePetId) }
         val activeComp = st?.let { s -> s.catalog.find { it.id == (activePet?.speciesId ?: s.child.activeCompanion) } }
@@ -2297,7 +2309,7 @@ class MainActivity : AppCompatActivity() {
         actualDuration: Int?,
         photoData: String?
     ) {
-        val prevLv = state?.let { GrowthMeta.levelForXp(it.child.xp) } ?: 0
+        val (prevLv, _) = activePetLevelAndXp(state)
         // 零延迟即时反馈：点击瞬间先播 SoundPool + 食物粒子
         sound.playFeed()
         binding.petStageView.triggerFeedAnimation()
@@ -2316,7 +2328,7 @@ class MainActivity : AppCompatActivity() {
                     val newState = GrowthMeta.parseChildState(stObj)
                     state = newState
                     renderAll(newState)
-                    val newLv = GrowthMeta.levelForXp(newState.child.xp)
+                    val (newLv, _) = activePetLevelAndXp(newState)
                     val petDisplay = GrowthMeta.resolvePetDisplayName(
                         newState.child,
                         newState.catalog,

@@ -225,8 +225,13 @@ class DexActivity : AppCompatActivity() {
                         "weak" -> " · 💧"
                         else -> ""
                     }
+                    val stageBadge = if (ownedPet != null) {
+                        val pLv = ownedPet.level.coerceIn(0, GrowthMeta.LEVELS.lastIndex)
+                        val pLvName = GrowthMeta.LEVELS[pLv].name
+                        "${pLvName}(${ownedPet.xp}XP)"
+                    } else ""
                     text = when {
-                        ownedPet != null -> "${sp.name} · ${ownedPet.adoptedDate.ifEmpty { "已拥有" }}$hBadge"
+                        ownedPet != null -> "${sp.name} · $stageBadge$hBadge"
                         isOwned -> "已拥有 · ${st.owned[sp.id]}"
                         else -> sp.hint.ifEmpty { "等待孵化" }
                     }

@@ -102,13 +102,14 @@ func (s *Store) applyEarnedPointsLocked(tx *Tx, childID string, earnedXP int) (n
 		return 0, 0, 0, "", 0, err
 	}
 	var petID, health string
-	var healProg int
+	var healProg, petXP int
 	_ = tx.QueryRow(
-		"SELECT id, pet_health, heal_progress FROM child_pets WHERE child_id = ? ORDER BY is_active DESC, created_at ASC LIMIT 1",
+		"SELECT id, pet_health, heal_progress, COALESCE(xp, 0) FROM child_pets WHERE child_id = ? ORDER BY is_active DESC, created_at ASC LIMIT 1",
 		func(r SQLiteRow) error {
 			petID = r.String(0)
 			health = r.String(1)
 			healProg = r.Int(2)
+			petXP = r.Int(3)
 			return nil
 		}, childID,
 	)
@@ -148,7 +149,8 @@ func (s *Store) applyEarnedPointsLocked(tx *Tx, childID string, earnedXP int) (n
 		return 0, 0, 0, "", 0, err
 	}
 	if petID != "" {
-		if _, err = tx.Exec("UPDATE child_pets SET pet_health = ?, heal_progress = ? WHERE id = ?", newHealth, newHealProg, petID); err != nil {
+		nextPetXP := petXP + grownXP
+		if _, err = tx.Exec("UPDATE child_pets SET pet_health = ?, heal_progress = ?, xp = ? WHERE id = ?", newHealth, newHealProg, nextPetXP, petID); err != nil {
 			return 0, 0, 0, "", 0, err
 		}
 	}
@@ -168,13 +170,14 @@ func (s *Store) revertEarnedPointsLocked(tx *Tx, childID string, pts int) error 
 		return err
 	}
 	var petID, health string
-	var healProg int
+	var healProg, petXP int
 	_ = tx.QueryRow(
-		"SELECT id, pet_health, heal_progress FROM child_pets WHERE child_id = ? ORDER BY is_active DESC, created_at ASC LIMIT 1",
+		"SELECT id, pet_health, heal_progress, COALESCE(xp, 0) FROM child_pets WHERE child_id = ? ORDER BY is_active DESC, created_at ASC LIMIT 1",
 		func(r SQLiteRow) error {
 			petID = r.String(0)
 			health = r.String(1)
 			healProg = r.Int(2)
+			petXP = r.Int(3)
 			return nil
 		}, childID,
 	)
@@ -195,7 +198,11 @@ func (s *Store) revertEarnedPointsLocked(tx *Tx, childID string, pts int) error 
 		return err
 	}
 	if petID != "" {
-		if _, err := tx.Exec("UPDATE child_pets SET heal_progress = ? WHERE id = ?", healProg, petID); err != nil {
+		nextPetXP := petXP - rem
+		if nextPetXP < 0 {
+			nextPetXP = 0
+		}
+		if _, err := tx.Exec("UPDATE child_pets SET heal_progress = ?, xp = ? WHERE id = ?", healProg, nextPetXP, petID); err != nil {
 			return err
 		}
 	}

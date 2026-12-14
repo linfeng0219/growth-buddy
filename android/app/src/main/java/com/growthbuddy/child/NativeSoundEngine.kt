@@ -1,6 +1,7 @@
 package com.growthbuddy.child
 
 import android.content.Context
+import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -54,9 +55,10 @@ class NativeSoundEngine(context: Context) {
     private var lastSpokenCleanText: String? = null
     private var retriedUtteranceError: Boolean = false
     private var rebindingAfterSpeakError: Boolean = false
+    private var utteranceStartedForCurrent: Boolean = false
+    private var coldInitRetryCount: Int = 0
     private var utteranceSeq: Long = 0L
     private var activeEnginePkg: String? = null
-    private var fallbackLangMissingEnginePkg: String? = null
     private val triedEngines = LinkedHashSet<String>()
     private var audioFocusReq: AudioFocusRequest? = null
     private var voicePlayer: MediaPlayer? = null
@@ -75,15 +77,57 @@ class NativeSoundEngine(context: Context) {
         initTtsEngine(enginePackage = null, allowEngineFallback = true)
     }
 
+    private fun discoverInstalledEnginePackages(engine: TextToSpeech?): List<String> {
+        val list = ArrayList<String>()
+        runCatching {
+            engine?.engines?.mapNotNull { it.name }?.let { list.addAll(it) }
+        }
+        runCatching {
+            val intent = Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE)
+            @Suppress("DEPRECATION")
+            val resolved = appContext.packageManager.queryIntentServices(intent, 0)
+            for (ri in resolved) {
+                val pkg = ri.serviceInfo?.packageName
+                if (!pkg.isNullOrBlank()) list.add(pkg)
+            }
+        }
+        return list.distinct()
+    }
+
+    private fun scheduleTtsInit(enginePackage: String?, allowEngineFallback: Boolean, delayMs: Long) {
+        if (released) return
+        mainHandler.postDelayed({
+            if (!released) {
+                initTtsEngine(enginePackage, allowEngineFallback)
+            }
+        }, delayMs)
+    }
+
     private fun initTtsEngine(enginePackage: String?, allowEngineFallback: Boolean) {
         if (released) return
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { initTtsEngine(enginePackage, allowEngineFallback) }
             return
         }
+        val hadPrev = tts != null
         shutdownTtsInstanceOnly()
         ttsReady = false
 
+        val createNow = {
+            if (!released) {
+                createTtsInstanceInternal(enginePackage, allowEngineFallback)
+            }
+        }
+        // 给系统 TTS Service（如鸿蒙/华为容器桥接）留出解绑缓冲，避免 shutdown 后同帧重连返回 ERROR
+        if (hadPrev) {
+            mainHandler.postDelayed(createNow, 250L)
+        } else {
+            createNow()
+        }
+    }
+
+    private fun createTtsInstanceInternal(enginePackage: String?, allowEngineFallback: Boolean) {
+        if (released) return
         val holder = arrayOfNulls<TextToSpeech>(1)
         val listener = TextToSpeech.OnInitListener { status ->
             mainHandler.post {
@@ -95,9 +139,7 @@ class NativeSoundEngine(context: Context) {
                     }
                     return@post
                 }
-                val installedPkgs = runCatching {
-                    engine.engines?.mapNotNull { it.name }.orEmpty()
-                }.getOrDefault(emptyList())
+                val installedPkgs = discoverInstalledEnginePackages(engine)
                 val curPkg = enginePackage?.takeIf { it.isNotBlank() }
                     ?: runCatching { engine.defaultEngine.orEmpty() }.getOrDefault("")
 
@@ -110,9 +152,11 @@ class NativeSoundEngine(context: Context) {
                         initTtsEngine(nextPkg, allowEngineFallback = true)
                         return@post
                     }
-                    val missingLangBackup = fallbackLangMissingEnginePkg
-                    if (allowEngineFallback && !missingLangBackup.isNullOrBlank() && missingLangBackup != curPkg) {
-                        initTtsEngine(if (missingLangBackup == "__DEFAULT__") null else missingLangBackup, allowEngineFallback = false)
+                    // 鸿蒙/部分设备冷启动绑定 TTS 服务较慢，首次全部失败时自动延迟 1 秒重试一次默认引擎
+                    if (coldInitRetryCount < 1) {
+                        coldInitRetryCount++
+                        triedEngines.clear()
+                        scheduleTtsInit(enginePackage = null, allowEngineFallback = true, delayMs = 1000L)
                         return@post
                     }
                     ttsFailedAllEngines = true
@@ -121,31 +165,12 @@ class NativeSoundEngine(context: Context) {
                     return@post
                 }
 
-                val hasExplicitChinese = configureChineseLanguageAndVoice(engine)
-                if (!hasExplicitChinese && allowEngineFallback) {
-                    if (fallbackLangMissingEnginePkg == null) {
-                        fallbackLangMissingEnginePkg = if (enginePackage.isNullOrBlank()) "__DEFAULT__" else curPkg
-                    }
-                    if (curPkg.isNotBlank()) {
-                        triedEngines.add(curPkg)
-                    }
-                    val nextPkg = TtsTextHelper.rankFallbackEngines(installedPkgs, triedEngines).firstOrNull()
-                    if (nextPkg != null) {
-                        initTtsEngine(nextPkg, allowEngineFallback = true)
-                        return@post
-                    }
-                    val backupPkg = fallbackLangMissingEnginePkg
-                    if (!backupPkg.isNullOrBlank() && !enginePackage.isNullOrBlank()) {
-                        initTtsEngine(if (backupPkg == "__DEFAULT__") null else backupPkg, allowEngineFallback = false)
-                        return@post
-                    }
-                }
-
-                // 即使部分国产系统/云端 TTS 返回 LANG_MISSING_DATA，仍保留引擎并允许尝试播报，避免直接静默拦截
+                // 只要系统默认 TTS 初始化返回 SUCCESS，就尽量尝试配置中文并立即保留可用；
+                // 不再因为 setLanguage 返回 LANG_MISSING_DATA 而主动销毁默认引擎，避免切走或重绑失败。
+                configureChineseLanguageAndVoice(engine)
                 activeEnginePkg = curPkg.ifBlank { null }
                 ttsFailedAllEngines = false
                 ttsReady = true
-                retriedUtteranceError = false
                 rebindingAfterSpeakError = false
                 applySpeechSettings(engine)
 
@@ -167,6 +192,14 @@ class NativeSoundEngine(context: Context) {
 
         if (created == null) {
             if (!enginePackage.isNullOrBlank()) triedEngines.add(enginePackage)
+            val installedPkgs = discoverInstalledEnginePackages(null)
+            val nextPkg = if (allowEngineFallback) {
+                TtsTextHelper.rankFallbackEngines(installedPkgs, triedEngines).firstOrNull()
+            } else null
+            if (nextPkg != null) {
+                scheduleTtsInit(nextPkg, allowEngineFallback = true, delayMs = 250L)
+                return
+            }
             ttsFailedAllEngines = true
             ttsReady = false
             return
@@ -224,7 +257,9 @@ class NativeSoundEngine(context: Context) {
             engine.setPitch(1.10f)
             engine.setSpeechRate(1.10f)
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                override fun onStart(utteranceId: String?) {}
+                override fun onStart(utteranceId: String?) {
+                    utteranceStartedForCurrent = true
+                }
                 override fun onDone(utteranceId: String?) {}
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
@@ -239,14 +274,12 @@ class NativeSoundEngine(context: Context) {
 
     private fun handleUtteranceFailure() {
         mainHandler.post {
-            if (released || muted || retriedUtteranceError) return@post
+            if (released || muted || retriedUtteranceError || utteranceStartedForCurrent) return@post
             val replay = lastSpokenCleanText ?: return@post
             retriedUtteranceError = true
             val cur = activeEnginePkg
             if (!cur.isNullOrBlank()) triedEngines.add(cur)
-            val installedPkgs = runCatching {
-                tts?.engines?.mapNotNull { it.name }.orEmpty()
-            }.getOrDefault(emptyList())
+            val installedPkgs = discoverInstalledEnginePackages(tts)
             val nextPkg = TtsTextHelper.rankFallbackEngines(installedPkgs, triedEngines).firstOrNull()
             pendingTtsText = replay
             initTtsEngine(nextPkg, allowEngineFallback = true)
@@ -335,7 +368,7 @@ class NativeSoundEngine(context: Context) {
         if (ttsFailedAllEngines) {
             // 若此前全引擎初始化失败，后台触发一次重新探测，避免用户在系统开启 TTS 后仍需重启 App
             triedEngines.clear()
-            fallbackLangMissingEnginePkg = null
+            coldInitRetryCount = 0
             ttsFailedAllEngines = false
             pendingTtsText = clean
             initTtsEngine(enginePackage = null, allowEngineFallback = true)
@@ -367,6 +400,7 @@ class NativeSoundEngine(context: Context) {
         }
         requestSpeechAudioFocus()
         lastSpokenCleanText = cleanText
+        utteranceStartedForCurrent = false
         val chunks = TtsTextHelper.splitIntoChunks(cleanText, maxChunkLen = 120)
         if (chunks.isEmpty()) return false
 

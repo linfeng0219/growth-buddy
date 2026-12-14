@@ -25,6 +25,9 @@ class TtsTextHelperTest {
         assertTrue(chunks.size >= 2)
         assertTrue(chunks.all { it.length <= 60 })
         assertEquals(text, chunks.joinToString(""))
+
+        val trailingPunct = TtsTextHelper.splitIntoChunks("你好呀。。。", maxChunkLen = 4)
+        assertEquals(listOf("你好呀。"), trailingPunct)
     }
 
     @Test

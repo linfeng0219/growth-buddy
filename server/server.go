@@ -175,7 +175,7 @@ func (a *AppServer) launchPolaroidAICaption(familyID, childID, polaroidID, photo
 				}
 			}
 		}
-		lvIdx := LevelForXP(st.Child.XP)
+		lvIdx := st.Child.Level
 		lvName := "成长中"
 		if lvIdx >= 0 && lvIdx < len(Levels) {
 			lvName = Levels[lvIdx].Name
@@ -1669,7 +1669,7 @@ func localFallbackPetTalk(st *ChildStateDTO, streak, nudgeAfter int) string {
 	}
 	lvIdx := 0
 	if st != nil {
-		lvIdx = LevelForXP(st.Child.XP)
+		lvIdx = st.Child.Level
 	}
 	if lvIdx >= 0 && lvIdx < len(Levels) {
 		return Levels[lvIdx].Talk + " 遇到开心或烦心的事都可以跟爸爸妈妈说哦~"
@@ -1848,7 +1848,7 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 				break
 			}
 		}
-		lvIdx := LevelForXP(st.Child.XP)
+		lvIdx := st.Child.Level
 		lvName := "成长中"
 		if lvIdx >= 0 && lvIdx < len(Levels) {
 			lvName = Levels[lvIdx].Name

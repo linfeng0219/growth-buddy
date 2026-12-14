@@ -2039,3 +2039,120 @@ func TestDinoWordManifestAndBundleStreaming(t *testing.T) {
 		t.Fatalf("expected bundled source_mode after reset, got %+v", mfReset)
 	}
 }
+
+func TestPerPetIndependentGrowthFromEgg(t *testing.T) {
+	ts, store, _ := newTestServer(t)
+
+	st, reg := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName":    "蛋蛋成长之家",
+		"parentName":    "妈妈",
+		"parentUser":    "mom_petxp",
+		"parentPass":    "123456",
+		"childName":     "皮皮",
+		"childUser":     "pipi_petxp",
+		"childPassword": "pass1234",
+	})
+	if st != 200 {
+		t.Fatalf("register failed: %d %+v", st, reg)
+	}
+	parentTok := reg["parent_token"].(string)
+	childTok := reg["child_token"].(string)
+	childID := reg["child"].(map[string]any)["id"].(string)
+
+	// 1. 选第一只初始宠物（应从 Lv.0 一颗蛋开始）
+	st, s1 := doJSON(t, ts, "POST", "/api/child/starter-pet", childTok, map[string]any{
+		"speciesId": "b0",
+		"date":      "2026-12-14",
+	})
+	if st != 200 {
+		t.Fatalf("starter-pet failed: %d %+v", st, s1)
+	}
+	pet1 := s1["adopted_pet"].(map[string]any)
+	pet1ID := pet1["id"].(string)
+	if int(pet1["xp"].(float64)) != 0 || int(pet1["level"].(float64)) != 0 {
+		t.Fatalf("expected starter pet to start at 0 xp / level 0, got %+v", pet1)
+	}
+
+	// 2. 第一只宠物成长到 225 XP（守护兽 Lv.5 + 25 富余成长值）
+	_, tRes := doJSON(t, ts, "POST", "/api/parent/tasks", parentTok, map[string]any{
+		"label": "高分突破测试",
+		"pts":   225,
+	})
+	taskID := tRes["task"].(map[string]any)["id"].(string)
+	st, ck1 := doJSON(t, ts, "POST", "/api/child/checkin", childTok, map[string]any{
+		"taskId": taskID,
+		"date":   "2026-12-14",
+	})
+	if st != 200 {
+		t.Fatalf("checkin 1 failed: %d %+v", st, ck1)
+	}
+	if int(ck1["newLv"].(float64)) != 5 {
+		t.Fatalf("expected pet 1 to reach level 5 guardian, got %+v", ck1)
+	}
+
+	// 3. 领养第二个宠物蛋，切换为当前陪伴宠物，必须从 0 XP / Lv.0（一颗蛋）开始，而不是直接守护兽
+	st, ad2 := doJSON(t, ts, "POST", "/api/child/adopt", childTok, map[string]any{
+		"speciesId": "b2",
+		"date":      "2026-12-14",
+	})
+	if st != 200 {
+		t.Fatalf("adopt 2nd egg failed: %d %+v", st, ad2)
+	}
+	pet2 := ad2["adopted_pet"].(map[string]any)
+	pet2ID := pet2["id"].(string)
+	if int(pet2["xp"].(float64)) != 0 || int(pet2["level"].(float64)) != 0 {
+		t.Fatalf("expected newly adopted 2nd egg to start at xp=0 level=0, got %+v", pet2)
+	}
+
+	st, compRes := doJSON(t, ts, "POST", "/api/child/companion", childTok, map[string]any{
+		"petId":     pet2ID,
+		"speciesId": "b2",
+	})
+	if st != 200 {
+		t.Fatalf("switch companion failed: %d %+v", st, compRes)
+	}
+	cAfterSwitch := compRes["state"].(map[string]any)["child"].(map[string]any)
+	if int(cAfterSwitch["level"].(float64)) != 0 || int(cAfterSwitch["active_pet_xp"].(float64)) != 0 {
+		t.Fatalf("expected active 2nd egg level=0 and active_pet_xp=0, got child=%+v", cAfterSwitch)
+	}
+
+	// 4. 在第2只蛋陪伴状态下再打卡 +15 XP，应从 Lv.0 进化到 Lv.1（破壳宝宝），同时第1只守护兽保持 225 XP / Lv.5
+	_, t2Res := doJSON(t, ts, "POST", "/api/parent/tasks", parentTok, map[string]any{
+		"label": "陪伴孵化打卡",
+		"pts":   15,
+	})
+	task2ID := t2Res["task"].(map[string]any)["id"].(string)
+	st, ck2 := doJSON(t, ts, "POST", "/api/child/checkin", childTok, map[string]any{
+		"taskId": task2ID,
+		"date":   "2026-12-14",
+	})
+	if st != 200 {
+		t.Fatalf("checkin 2 failed: %d %+v", st, ck2)
+	}
+	if int(ck2["prevLv"].(float64)) != 0 || int(ck2["newLv"].(float64)) != 1 {
+		t.Fatalf("expected 2nd pet evolution 0->1, got prevLv=%v newLv=%v", ck2["prevLv"], ck2["newLv"])
+	}
+
+	st, curState := doJSON(t, ts, "GET", "/api/child/state?date=2026-12-14", childTok, nil)
+	if st != 200 {
+		t.Fatalf("get state failed: %d", st)
+	}
+	pets := curState["pets"].([]any)
+	var gotP1, gotP2 map[string]any
+	for _, rawP := range pets {
+		pm := rawP.(map[string]any)
+		if pm["id"] == pet1ID {
+			gotP1 = pm
+		} else if pm["id"] == pet2ID {
+			gotP2 = pm
+		}
+	}
+	if gotP1 == nil || int(gotP1["xp"].(float64)) != 225 || int(gotP1["level"].(float64)) != 5 {
+		t.Fatalf("expected pet1 to stay 225 xp / level 5, got %+v", gotP1)
+	}
+	if gotP2 == nil || int(gotP2["xp"].(float64)) != 15 || int(gotP2["level"].(float64)) != 1 {
+		t.Fatalf("expected pet2 to grow to 15 xp / level 1, got %+v", gotP2)
+	}
+	_ = store
+	_ = childID
+}

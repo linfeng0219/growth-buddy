@@ -23,6 +23,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -33,6 +34,8 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -58,6 +61,7 @@ class DinoWordActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var btnRetry: Button
     private lateinit var btnFloatBack: TextView
+    private lateinit var btnManualSync: TextView
     private lateinit var btnUpdatePill: TextView
 
     @Volatile
@@ -132,20 +136,7 @@ class DinoWordActivity : AppCompatActivity() {
                         if (safeName.isNotEmpty() && safeName.matches(Regex("[a-zA-Z0-9_.-]+"))) {
                             val assetFile = File(assetsDir, safeName)
                             if (assetFile.exists() && assetFile.isFile) {
-                                val mime = when {
-                                    safeName.endsWith(".webp") -> "image/webp"
-                                    safeName.endsWith(".mp3") -> "audio/mpeg"
-                                    safeName.endsWith(".woff") -> "font/woff"
-                                    else -> "application/octet-stream"
-                                }
-                                return WebResourceResponse(
-                                    mime,
-                                    null,
-                                    200,
-                                    "OK",
-                                    mapOf("Cache-Control" to "public, max-age=31536000, immutable"),
-                                    BufferedInputStream(FileInputStream(assetFile), 65536)
-                                )
+                                return buildAssetResponse(assetFile, safeName, request)
                             }
                         }
                     }
@@ -253,6 +244,30 @@ class DinoWordActivity : AppCompatActivity() {
         }
         root.addView(btnFloatBack)
 
+        btnManualSync = TextView(this).apply {
+            text = "🔄 更新资源"
+            textSize = 11.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(0xFF29473A.toInt())
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                cornerRadius = dp(99).toFloat()
+                setColor(0xD8FFF8EB.toInt())
+                setStroke(dp(1), 0xFFD9C7A3.toInt())
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.START
+            ).apply {
+                bottomMargin = dp(10)
+                marginStart = dp(12)
+            }
+            setOnClickListener { confirmManualUpdate() }
+        }
+        root.addView(btnManualSync)
+
         btnUpdatePill = TextView(this).apply {
             text = "🔄 恐龙识字已自动更新 · 点此刷新"
             textSize = 12f
@@ -301,12 +316,120 @@ class DinoWordActivity : AppCompatActivity() {
         fun onRouteChanged(isHome: Boolean) {
             mainHandler.post {
                 if (disposed) return@post
-                btnFloatBack.visibility = if (isHome && loadingOverlay.visibility != View.VISIBLE) {
+                val vis = if (isHome && loadingOverlay.visibility != View.VISIBLE) {
                     View.VISIBLE
                 } else {
                     View.GONE
                 }
+                btnFloatBack.visibility = vis
+                btnManualSync.visibility = vis
             }
+        }
+    }
+
+    private fun confirmManualUpdate() {
+        if (downloading) return
+        AlertDialog.Builder(this)
+            .setTitle("更新恐龙识字离线资源")
+            .setMessage("可从服务端重新检查并下载最新恐龙识字资源包（已收集的恐龙图鉴与星星进度不会丢失）。")
+            .setPositiveButton("重新下载更新") { _, _ ->
+                btnFloatBack.visibility = View.GONE
+                btnManualSync.visibility = View.GONE
+                btnUpdatePill.visibility = View.GONE
+                startDownloadAndInstall(force = true)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun buildAssetResponse(
+        assetFile: File,
+        safeName: String,
+        request: WebResourceRequest?
+    ): WebResourceResponse {
+        val mime = when {
+            safeName.endsWith(".webp") -> "image/webp"
+            safeName.endsWith(".mp3") -> "audio/mpeg"
+            safeName.endsWith(".woff") -> "font/woff"
+            else -> "application/octet-stream"
+        }
+        val totalLen = assetFile.length()
+        val baseHeaders = mutableMapOf(
+            "Cache-Control" to "public, max-age=31536000, immutable",
+            "Accept-Ranges" to "bytes",
+            "Access-Control-Allow-Origin" to "*"
+        )
+        val rangeHeader = request?.requestHeaders?.entries
+            ?.firstOrNull { it.key.equals("Range", ignoreCase = true) }
+            ?.value
+            ?.trim()
+        if (totalLen > 0L && !rangeHeader.isNullOrEmpty() && rangeHeader.startsWith("bytes=")) {
+            val spec = rangeHeader.removePrefix("bytes=").substringBefore(",").trim()
+            val dash = spec.indexOf('-')
+            if (dash >= 0) {
+                val startStr = spec.substring(0, dash).trim()
+                val endStr = spec.substring(dash + 1).trim()
+                val start = if (startStr.isNotEmpty()) {
+                    startStr.toLongOrNull() ?: 0L
+                } else {
+                    val suffix = endStr.toLongOrNull() ?: 0L
+                    (totalLen - suffix).coerceAtLeast(0L)
+                }
+                val end = if (startStr.isNotEmpty() && endStr.isNotEmpty()) {
+                    (endStr.toLongOrNull() ?: (totalLen - 1)).coerceAtMost(totalLen - 1)
+                } else {
+                    totalLen - 1
+                }
+                if (start in 0L..end && end < totalLen) {
+                    val partLen = end - start + 1L
+                    baseHeaders["Content-Length"] = partLen.toString()
+                    baseHeaders["Content-Range"] = "bytes $start-$end/$totalLen"
+                    return WebResourceResponse(
+                        mime,
+                        null,
+                        206,
+                        "Partial Content",
+                        baseHeaders,
+                        BoundedRandomAccessInputStream(assetFile, start, partLen)
+                    )
+                }
+            }
+        }
+        baseHeaders["Content-Length"] = totalLen.toString()
+        return WebResourceResponse(
+            mime,
+            null,
+            200,
+            "OK",
+            baseHeaders,
+            BufferedInputStream(FileInputStream(assetFile), 65536)
+        )
+    }
+
+    private class BoundedRandomAccessInputStream(
+        file: File,
+        startOffset: Long,
+        private var remaining: Long
+    ) : InputStream() {
+        private val raf = RandomAccessFile(file, "r").apply { seek(startOffset) }
+
+        override fun read(): Int {
+            if (remaining <= 0L) return -1
+            val b = raf.read()
+            if (b >= 0) remaining--
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (remaining <= 0L) return -1
+            val toRead = minOf(len.toLong(), remaining).toInt()
+            val n = raf.read(b, off, toRead)
+            if (n > 0) remaining -= n
+            return n
+        }
+
+        override fun close() {
+            raf.close()
         }
     }
 
@@ -375,7 +498,13 @@ class DinoWordActivity : AppCompatActivity() {
     }
 
     private fun hasValidLocalCache(): Boolean {
-        return indexFile.exists() && indexFile.length() > 1_000_000L
+        if (!indexFile.exists() || indexFile.length() <= 1_000_000L) return false
+        // 若主 HTML 已完成拆包（不再包含内联脚本壳与 Base64 媒体），确认 assets 目录资源完整
+        if (!DinoHtmlOptimizer.needsOptimization(indexFile)) {
+            val assetCount = assetsDir.list()?.size ?: 0
+            if (assetCount < 10) return false
+        }
+        return true
     }
 
     private fun readLocalRawSha(): String {
@@ -448,7 +577,7 @@ class DinoWordActivity : AppCompatActivity() {
     private fun launchCachedThenBackgroundSync() {
         if (optMarkerFile.exists() && !DinoHtmlOptimizer.needsOptimization(indexFile)) {
             openLocalGame()
-            runBackgroundAutoSync()
+            mainHandler.postDelayed({ if (!disposed) runBackgroundAutoSync() }, 4000L)
             return
         }
 
@@ -456,7 +585,7 @@ class DinoWordActivity : AppCompatActivity() {
         loadingOverlay.visibility = View.VISIBLE
         btnRetry.visibility = View.GONE
         progressBar.isIndeterminate = true
-        tvDesc.text = "正在一次性优化恐龙识字本地资源（拆分内嵌音视频），以后打开只需 1~2 秒！"
+        tvDesc.text = "正在一次性优化恐龙识字本地资源（音频/画面加速），以后打开更快且语音清晰！"
         tvStatus.setTextColor(0xFF2D7A3E.toInt())
         tvStatus.text = "正在加速本地缓存..."
 
@@ -465,7 +594,7 @@ class DinoWordActivity : AppCompatActivity() {
             mainHandler.post {
                 if (!disposed) {
                     openLocalGame()
-                    runBackgroundAutoSync()
+                    mainHandler.postDelayed({ if (!disposed) runBackgroundAutoSync() }, 4000L)
                 }
             }
         }
@@ -707,6 +836,7 @@ class DinoWordActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         disposed = true
+        mainHandler.removeCallbacksAndMessages(null)
         ioExecutor.shutdownNow()
         webView.loadUrl("about:blank")
         webView.destroy()

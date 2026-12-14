@@ -2019,12 +2019,13 @@
       var petCount=pets.length;
       var stageHtml=needStarter?GBArt.mainPetSVG(0,{w:84}):GBArt.petStageSVG(compSp,c.level,{w:84});
 
+      var petXP=(typeof c.active_pet_xp==="number")?c.active_pet_xp:c.xp;
       box.innerHTML='<div class="kid-box-top">'
         +'<div class="pet-thumb">'+stageHtml+'</div>'
         +'<div class="info">'
         +'<h3>'+GBArt.avatarHtml(c.avatar_idx,c.avatar_url,26)+GBArt.esc(c.name)+'<small style="color:var(--muted);font-size:12px"> · '+GBArt.esc(petDisplay)+'</small></h3>'
         +'<div class="kid-stats">'
-        +'<span>'+lvName+' ('+c.xp+' XP)</span>'
+        +'<span>'+lvName+' ('+petXP+' XP)</span>'
         +healthBadge
         +'<span>今日 '+c.today_done_ids.length+'/'+c.tasks.length+'</span>'
         +'<span>宠物 '+petCount+' 只</span>'
