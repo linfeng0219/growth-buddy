@@ -1488,7 +1488,7 @@ func TestChildAICloudTTSFallback(t *testing.T) {
 	if _, err := store.SaveAISettings(AISettingsInput{
 		Provider: pStr("deepseek"),
 		Enabled:  pBool(true),
-		APIKey:   pStr("sk-ds"),
+		APIKey:   pStr("sk-deepseek-tts-123"),
 		Model:    pStr("deepseek-chat"),
 		BaseURL:  pStr(mockTTS.URL),
 	}); err != nil {
