@@ -2041,23 +2041,30 @@ func TestDinoWordManifestAndBundleStreaming(t *testing.T) {
 }
 
 func TestPerPetIndependentGrowthFromEgg(t *testing.T) {
-	ts, store, _ := newTestServer(t)
+	ts, _, _ := newTestServer(t)
 
 	st, reg := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
 		"familyName":    "蛋蛋成长之家",
-		"parentName":    "妈妈",
-		"parentUser":    "mom_petxp",
-		"parentPass":    "123456",
+		"displayName":   "妈妈",
+		"username":      "mom_petxp",
+		"password":      "123456",
 		"childName":     "皮皮",
-		"childUser":     "pipi_petxp",
+		"childUsername": "pipi_petxp",
 		"childPassword": "pass1234",
 	})
-	if st != 200 {
+	if st != 201 {
 		t.Fatalf("register failed: %d %+v", st, reg)
 	}
-	parentTok := reg["parent_token"].(string)
-	childTok := reg["child_token"].(string)
-	childID := reg["child"].(map[string]any)["id"].(string)
+	parentTok := reg["token"].(string)
+
+	st, kLogin := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{
+		"username": "pipi_petxp",
+		"password": "pass1234",
+	})
+	if st != 200 {
+		t.Fatalf("child login failed: %d %+v", st, kLogin)
+	}
+	childTok := kLogin["token"].(string)
 
 	// 1. 选第一只初始宠物（应从 Lv.0 一颗蛋开始）
 	st, s1 := doJSON(t, ts, "POST", "/api/child/starter-pet", childTok, map[string]any{
@@ -2076,11 +2083,15 @@ func TestPerPetIndependentGrowthFromEgg(t *testing.T) {
 	// 2. 第一只宠物成长到 225 XP（守护兽 Lv.5 + 25 富余成长值；单任务最高 50 分，建 5 个 45 分任务打卡）
 	var lastNewLv int
 	for i := 0; i < 5; i++ {
-		_, tRes := doJSON(t, ts, "POST", "/api/parent/tasks", parentTok, map[string]any{
+		stT, tRes := doJSON(t, ts, "POST", "/api/parent/tasks", parentTok, map[string]any{
 			"label": fmt.Sprintf("高分突破测试_%d", i+1),
 			"pts":   45,
+			"scope": "all",
 		})
-		taskID := tRes["task"].(map[string]any)["id"].(string)
+		if stT != 201 {
+			t.Fatalf("create task %d failed: %d %+v", i+1, stT, tRes)
+		}
+		taskID := tRes["id"].(string)
 		st, ck1 := doJSON(t, ts, "POST", "/api/child/checkin", childTok, map[string]any{
 			"taskId": taskID,
 			"date":   "2026-12-14",
@@ -2121,11 +2132,15 @@ func TestPerPetIndependentGrowthFromEgg(t *testing.T) {
 	}
 
 	// 4. 在第2只蛋陪伴状态下再打卡 +15 XP，应从 Lv.0 进化到 Lv.1（破壳宝宝），同时第1只守护兽保持 225 XP / Lv.5
-	_, t2Res := doJSON(t, ts, "POST", "/api/parent/tasks", parentTok, map[string]any{
+	stT2, t2Res := doJSON(t, ts, "POST", "/api/parent/tasks", parentTok, map[string]any{
 		"label": "陪伴孵化打卡",
 		"pts":   15,
+		"scope": "all",
 	})
-	task2ID := t2Res["task"].(map[string]any)["id"].(string)
+	if stT2 != 201 {
+		t.Fatalf("create task2 failed: %d %+v", stT2, t2Res)
+	}
+	task2ID := t2Res["id"].(string)
 	st, ck2 := doJSON(t, ts, "POST", "/api/child/checkin", childTok, map[string]any{
 		"taskId": task2ID,
 		"date":   "2026-12-14",
@@ -2157,6 +2172,4 @@ func TestPerPetIndependentGrowthFromEgg(t *testing.T) {
 	if gotP2 == nil || int(gotP2["xp"].(float64)) != 15 || int(gotP2["level"].(float64)) != 1 {
 		t.Fatalf("expected pet2 to grow to 15 xp / level 1, got %+v", gotP2)
 	}
-	_ = store
-	_ = childID
 }
