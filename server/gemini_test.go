@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -1345,5 +1346,156 @@ func TestPetChatBoundariesQuotasAndSafetyAlerts(t *testing.T) {
 	mu.Unlock()
 	if callsAfterRt != callsBeforeRt {
 		t.Fatalf("expected realtime weather question NOT to hit LLM for guessing")
+	}
+}
+
+func TestChildAICloudTTSFallback(t *testing.T) {
+	var mu sync.Mutex
+	var geminiHits, qwenHits int
+	var mockURL string
+	mockTTS := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1beta/interactions":
+			mu.Lock()
+			geminiHits++
+			mu.Unlock()
+			pcm := []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":     "tts-gemini-1",
+				"status": "completed",
+				"steps": []map[string]any{
+					{
+						"type": "model_output",
+						"content": []map[string]any{
+							{
+								"type":      "audio",
+								"mime_type": "audio/L16;rate=24000",
+								"data":      base64.StdEncoding.EncodeToString(pcm),
+							},
+						},
+					},
+				},
+			})
+		case "/api/v1/services/aigc/multimodal-generation/generation":
+			mu.Lock()
+			qwenHits++
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"output": map[string]any{
+					"audio": map[string]any{
+						"url": mockURL + "/audio/qwen.wav",
+					},
+				},
+			})
+		case "/audio/qwen.wav":
+			w.Header().Set("Content-Type", "audio/wav")
+			_, _ = w.Write([]byte("RIFF\x24\x00\x00\x00WAVEfmt "))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer mockTTS.Close()
+	mockURL = mockTTS.URL
+
+	ts, _, store := newAITestServer(t)
+	st, reg := doJSON(t, ts, "POST", "/api/auth/register-family", "", map[string]any{
+		"familyName":    "TTS测试家",
+		"displayName":   "妈妈",
+		"username":      "tts_mom",
+		"password":      "pass1234",
+		"childName":     "小朗",
+		"childUsername": "tts_kid",
+		"childPassword": "kid1234",
+	})
+	if st != 201 {
+		t.Fatalf("register-family failed: %d %+v", st, reg)
+	}
+	st, kLogin := doJSON(t, ts, "POST", "/api/auth/login", "", map[string]any{
+		"username": "tts_kid", "password": "kid1234",
+	})
+	if st != 200 {
+		t.Fatalf("kid login failed: %d %+v", st, kLogin)
+	}
+	kidTok := kLogin["token"].(string)
+
+	pStr := func(s string) *string { return &s }
+	pBool := func(b bool) *bool { return &b }
+
+	// 1) Gemini TTS + RAW PCM -> RIFF WAV + 缓存命中
+	if _, err := store.SaveAISettings(AISettingsInput{
+		Provider: pStr("gemini"),
+		Enabled:  pBool(true),
+		APIKey:   pStr("sk-gemini-tts"),
+		Model:    pStr(DefaultGeminiModel),
+		BaseURL:  pStr(mockTTS.URL),
+	}); err != nil {
+		t.Fatalf("SaveAISettings gemini failed: %v", err)
+	}
+
+	postTTS := func(txt string) (int, string, []byte) {
+		body, _ := json.Marshal(map[string]string{"text": txt})
+		req, _ := http.NewRequest("POST", ts.URL+"/api/child/ai/tts", strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+kidTok)
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatalf("POST /api/child/ai/tts error: %v", err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header.Get("Content-Type"), raw
+	}
+
+	code1, ct1, wav1 := postTTS("你好呀，**小朋友**！")
+	if code1 != 200 || !strings.Contains(ct1, "audio/wav") || len(wav1) != 44+6 || string(wav1[:4]) != "RIFF" {
+		t.Fatalf("expected WAV output from gemini TTS, got status=%d ct=%q len=%d", code1, ct1, len(wav1))
+	}
+	code2, _, wav2 := postTTS("你好呀，小朋友！")
+	if code2 != 200 || len(wav2) != len(wav1) {
+		t.Fatalf("expected cached WAV output on second call, got status=%d len=%d", code2, len(wav2))
+	}
+	mu.Lock()
+	gHits := geminiHits
+	mu.Unlock()
+	if gHits != 1 {
+		t.Fatalf("expected 1 upstream Gemini TTS call due to normalized cache hit, got %d", gHits)
+	}
+
+	// 2) Qwen (兼容 BaseURL 自动剥离 /compatible-mode/v1 -> DashScope multimodal-generation)
+	if _, err := store.SaveAISettings(AISettingsInput{
+		Provider: pStr("qwen"),
+		Enabled:  pBool(true),
+		APIKey:   pStr("sk-qwen-tts"),
+		Model:    pStr("qwen3.8-flash"),
+		BaseURL:  pStr(mockTTS.URL + "/compatible-mode/v1"),
+	}); err != nil {
+		t.Fatalf("SaveAISettings qwen failed: %v", err)
+	}
+	code3, ct3, wav3 := postTTS("今天天气真不错")
+	if code3 != 200 || !strings.Contains(ct3, "audio/wav") || !strings.HasPrefix(string(wav3), "RIFF") {
+		t.Fatalf("expected WAV output from qwen TTS, got status=%d ct=%q body=%q", code3, ct3, string(wav3))
+	}
+	mu.Lock()
+	qHits := qwenHits
+	mu.Unlock()
+	if qHits != 1 {
+		t.Fatalf("expected 1 upstream Qwen TTS call, got %d", qHits)
+	}
+
+	// 3) 不支持云端 TTS 的纯文本厂家应明确返回 400
+	if _, err := store.SaveAISettings(AISettingsInput{
+		Provider: pStr("deepseek"),
+		Enabled:  pBool(true),
+		APIKey:   pStr("sk-ds"),
+		Model:    pStr("deepseek-chat"),
+		BaseURL:  pStr(mockTTS.URL),
+	}); err != nil {
+		t.Fatalf("SaveAISettings deepseek failed: %v", err)
+	}
+	code4, _, body4 := postTTS("测试一下")
+	if code4 != 400 || !strings.Contains(string(body4), "暂不支持云端语音合成") {
+		t.Fatalf("expected 400 ErrTTSUnsupported for deepseek, got %d %s", code4, string(body4))
 	}
 }

@@ -3,18 +3,32 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math/rand"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-var ErrAINotConfigured = errors.New("后台尚未启用或配置 AI 模型 API Key，请先在管理员控制台「AI 模型配置」中设置")
+var (
+	ErrAINotConfigured = errors.New("后台尚未启用或配置 AI 模型 API Key，请先在管理员控制台「AI 模型配置」中设置")
+	ErrTTSUnsupported  = errors.New("当前配置的 AI 厂家暂不支持云端语音合成（支持通义千问 / Gemini / OpenAI）")
+)
+
+type ttsCacheEntry struct {
+	Audio     []byte
+	MimeType  string
+	CreatedAt time.Time
+}
 
 type quizPrefetchEntry struct {
 	Provider  string
@@ -28,6 +42,8 @@ type GeminiClient struct {
 	quizHistMu        sync.Mutex
 	recentQuizByScope map[string][]string
 	prefetchByKey     map[string]quizPrefetchEntry
+	ttsCacheMu        sync.Mutex
+	ttsCache          map[string]ttsCacheEntry
 }
 
 func NewGeminiClient() *GeminiClient {
@@ -43,6 +59,7 @@ func NewGeminiClient() *GeminiClient {
 		},
 		recentQuizByScope: make(map[string][]string),
 		prefetchByKey:     make(map[string]quizPrefetchEntry),
+		ttsCache:          make(map[string]ttsCacheEntry),
 	}
 }
 
@@ -1596,4 +1613,386 @@ func (c *GeminiClient) SummarizeHealthTrends(
 		Model:       cfg.Model,
 		LatencyMs:   lat,
 	}
+}
+
+const (
+	ttsCacheMaxEntries = 24
+	ttsCacheTTL        = 2 * time.Hour
+	ttsMaxRunes        = 480
+)
+
+func normalizeTextForTTS(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	replacer := strings.NewReplacer("**", "", "__", "", "`", "", "###", "", "##", "", "#", "")
+	s = replacer.Replace(s)
+	s = strings.Join(strings.Fields(s), " ")
+	runes := []rune(s)
+	if len(runes) > ttsMaxRunes {
+		s = strings.TrimSpace(string(runes[:ttsMaxRunes])) + "。"
+	}
+	return s
+}
+
+func ensureWavHeaderIfRawPCM(audio []byte, mimeType string) ([]byte, string) {
+	mt := strings.ToLower(strings.TrimSpace(mimeType))
+	if len(audio) >= 4 && string(audio[:4]) == "RIFF" {
+		return audio, "audio/wav"
+	}
+	if !strings.HasPrefix(mt, "audio/l16") && !strings.HasPrefix(mt, "audio/pcm") {
+		if mt == "" {
+			mt = "audio/wav"
+		}
+		return audio, mt
+	}
+	sampleRate := 24000
+	for _, part := range strings.Split(mt, ";") {
+		part = strings.TrimSpace(part)
+		if strings.HasPrefix(part, "rate=") {
+			if parsed, err := strconv.Atoi(strings.TrimPrefix(part, "rate=")); err == nil && parsed >= 8000 && parsed <= 96000 {
+				sampleRate = parsed
+			}
+		}
+	}
+	const channels = uint16(1)
+	const bitsPerSample = uint16(16)
+	byteRate := uint32(sampleRate) * uint32(channels) * uint32(bitsPerSample/8)
+	blockAlign := channels * (bitsPerSample / 8)
+	dataLen := uint32(len(audio))
+	hdr := make([]byte, 44)
+	copy(hdr[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(hdr[4:8], 36+dataLen)
+	copy(hdr[8:12], "WAVE")
+	copy(hdr[12:16], "fmt ")
+	binary.LittleEndian.PutUint32(hdr[16:20], 16)
+	binary.LittleEndian.PutUint16(hdr[20:22], 1)
+	binary.LittleEndian.PutUint16(hdr[22:24], channels)
+	binary.LittleEndian.PutUint32(hdr[24:28], uint32(sampleRate))
+	binary.LittleEndian.PutUint32(hdr[28:32], byteRate)
+	binary.LittleEndian.PutUint16(hdr[32:34], blockAlign)
+	binary.LittleEndian.PutUint16(hdr[34:36], bitsPerSample)
+	copy(hdr[36:40], "data")
+	binary.LittleEndian.PutUint32(hdr[40:44], dataLen)
+	out := make([]byte, 44+len(audio))
+	copy(out[:44], hdr)
+	copy(out[44:], audio)
+	return out, "audio/wav"
+}
+
+// SynthesizeChildSpeech converts text to audio bytes via the configured AI provider
+// when native Android TTS is unavailable (e.g. HarmonyOS containers missing a Chinese voice).
+func (c *GeminiClient) SynthesizeChildSpeech(ctx context.Context, cfg AISettings, rawText string) ([]byte, string, error) {
+	if !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
+		return nil, "", ErrAINotConfigured
+	}
+	text := normalizeTextForTTS(rawText)
+	if text == "" {
+		return nil, "", errors.New("缺少需要朗读的文字内容")
+	}
+	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
+	if provider == "" {
+		if cfg.Protocol == "openai" {
+			provider = "openai"
+		} else {
+			provider = "gemini"
+		}
+	}
+
+	sum := sha256.Sum256([]byte(provider + "|" + cfg.BaseURL + "|" + text))
+	cacheKey := hex.EncodeToString(sum[:])
+
+	c.ttsCacheMu.Lock()
+	if ent, ok := c.ttsCache[cacheKey]; ok && time.Since(ent.CreatedAt) < ttsCacheTTL && len(ent.Audio) > 0 {
+		audioCopy := append([]byte(nil), ent.Audio...)
+		mt := ent.MimeType
+		c.ttsCacheMu.Unlock()
+		return audioCopy, mt, nil
+	}
+	c.ttsCacheMu.Unlock()
+
+	if ctx == nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), 35*time.Second)
+		defer cancel()
+	}
+
+	var audio []byte
+	var mimeType string
+	var err error
+	switch {
+	case cfg.Protocol == "gemini" || provider == "gemini":
+		audio, mimeType, err = c.synthesizeGeminiTTS(ctx, cfg, text)
+	case provider == "qwen":
+		audio, mimeType, err = c.synthesizeQwenTTS(ctx, cfg, text)
+	case provider == "openai":
+		audio, mimeType, err = c.synthesizeOpenAITTS(ctx, cfg, text)
+	default:
+		return nil, "", ErrTTSUnsupported
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if len(audio) == 0 {
+		return nil, "", errors.New("云端语音合成返回了空音频")
+	}
+
+	c.ttsCacheMu.Lock()
+	if c.ttsCache == nil {
+		c.ttsCache = make(map[string]ttsCacheEntry)
+	}
+	if len(c.ttsCache) >= ttsCacheMaxEntries {
+		var oldestKey string
+		var oldestAt time.Time
+		for k, v := range c.ttsCache {
+			if time.Since(v.CreatedAt) >= ttsCacheTTL {
+				delete(c.ttsCache, k)
+				continue
+			}
+			if oldestKey == "" || v.CreatedAt.Before(oldestAt) {
+				oldestKey = k
+				oldestAt = v.CreatedAt
+			}
+		}
+		if len(c.ttsCache) >= ttsCacheMaxEntries && oldestKey != "" {
+			delete(c.ttsCache, oldestKey)
+		}
+	}
+	c.ttsCache[cacheKey] = ttsCacheEntry{
+		Audio:     append([]byte(nil), audio...),
+		MimeType:  mimeType,
+		CreatedAt: time.Now(),
+	}
+	c.ttsCacheMu.Unlock()
+	return audio, mimeType, nil
+}
+
+func (c *GeminiClient) synthesizeGeminiTTS(ctx context.Context, cfg AISettings, text string) ([]byte, string, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if baseURL == "" {
+		baseURL = DefaultGeminiBaseURL
+	}
+	reqBody := map[string]any{
+		"model": "gemini-3.8-flash-tts",
+		"input": []map[string]any{
+			{
+				"type": "user_input",
+				"content": []map[string]any{
+					{
+						"type": "text",
+						"text": text,
+						"annotations": []map[string]any{
+							{
+								"type":  "speech_metadata",
+								"style": "warm, cheerful, gentle and child-friendly",
+							},
+						},
+					},
+				},
+			},
+		},
+		"response_format": map[string]any{
+			"type": "audio",
+		},
+		"generation_config": map[string]any{
+			"speech_config": []map[string]any{
+				{"voice": "Kore"},
+			},
+		},
+	}
+	payload, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, "", err
+	}
+	endpoint := baseURL + "/v1beta/interactions"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	req.Header.Set("x-goog-api-key", cfg.APIKey)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("连接 Gemini 语音合成接口失败：%w", err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
+	if err != nil {
+		return nil, "", fmt.Errorf("读取 Gemini 语音合成响应失败：%w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", fmt.Errorf("Gemini TTS 返回错误 (%d)：%s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var parsed geminiInteractionResponse
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, "", fmt.Errorf("解析 Gemini TTS 响应失败：%w", err)
+	}
+	if len(parsed.Errors) > 0 {
+		return nil, "", fmt.Errorf("Gemini TTS 错误：%s", parsed.Errors[0].Message)
+	}
+	var audioB64, mimeType string
+	for _, st := range parsed.Steps {
+		if st.Type != "" && st.Type != "model_output" {
+			continue
+		}
+		for _, blk := range st.Content {
+			if blk.Type == "audio" && strings.TrimSpace(blk.Data) != "" {
+				audioB64 = strings.TrimSpace(blk.Data)
+				mimeType = strings.TrimSpace(blk.MimeType)
+			}
+		}
+	}
+	if audioB64 == "" {
+		return nil, "", errors.New("Gemini TTS 未返回音频数据")
+	}
+	audioBytes, err := base64.StdEncoding.DecodeString(audioB64)
+	if err != nil {
+		return nil, "", fmt.Errorf("解码 Gemini TTS 音频失败：%w", err)
+	}
+	audioBytes, mimeType = ensureWavHeaderIfRawPCM(audioBytes, mimeType)
+	return audioBytes, mimeType, nil
+}
+
+func resolveDashScopeRootURL(rawBaseURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(rawBaseURL), "/")
+	if base == "" {
+		return "https://dashscope.aliyuncs.com"
+	}
+	for _, suffix := range []string{"/compatible-mode/v1", "/compatible-mode"} {
+		if strings.HasSuffix(base, suffix) {
+			return strings.TrimSuffix(base, suffix)
+		}
+	}
+	return base
+}
+
+func (c *GeminiClient) synthesizeQwenTTS(ctx context.Context, cfg AISettings, text string) ([]byte, string, error) {
+	rootURL := resolveDashScopeRootURL(cfg.BaseURL)
+	endpoint := rootURL + "/api/v1/services/aigc/multimodal-generation/generation"
+	reqBody := map[string]any{
+		"model": "qwen3-tts-flash",
+		"input": map[string]any{
+			"text":          text,
+			"voice":         "Cherry",
+			"language_type": "Chinese",
+		},
+	}
+	payload, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("连接通义语音合成接口失败：%w", err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
+	if err != nil {
+		return nil, "", fmt.Errorf("读取通义语音合成响应失败：%w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", fmt.Errorf("通义 TTS 返回错误 (%d)：%s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var parsed struct {
+		Output struct {
+			Audio struct {
+				URL  string `json:"url"`
+				Data string `json:"data"`
+			} `json:"audio"`
+		} `json:"output"`
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, "", fmt.Errorf("解析通义 TTS 响应失败：%w", err)
+	}
+	if strings.TrimSpace(parsed.Code) != "" && strings.TrimSpace(parsed.Message) != "" && parsed.Output.Audio.URL == "" && parsed.Output.Audio.Data == "" {
+		return nil, "", fmt.Errorf("通义 TTS 错误 (%s)：%s", parsed.Code, parsed.Message)
+	}
+	if b64 := strings.TrimSpace(parsed.Output.Audio.Data); b64 != "" {
+		audioBytes, decErr := base64.StdEncoding.DecodeString(b64)
+		if decErr != nil {
+			return nil, "", fmt.Errorf("解码通义 TTS 音频失败：%w", decErr)
+		}
+		audioBytes, mt := ensureWavHeaderIfRawPCM(audioBytes, "audio/wav")
+		return audioBytes, mt, nil
+	}
+	audioURL := strings.TrimSpace(parsed.Output.Audio.URL)
+	if audioURL == "" {
+		return nil, "", errors.New("通义 TTS 未返回音频地址或数据")
+	}
+	dlReq, err := http.NewRequestWithContext(ctx, http.MethodGet, audioURL, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	dlResp, err := c.httpClient.Do(dlReq)
+	if err != nil {
+		return nil, "", fmt.Errorf("下载通义 TTS 音频失败：%w", err)
+	}
+	defer dlResp.Body.Close()
+	if dlResp.StatusCode < 200 || dlResp.StatusCode >= 300 {
+		return nil, "", fmt.Errorf("下载通义 TTS 音频返回错误 (%d)", dlResp.StatusCode)
+	}
+	audioBytes, err := io.ReadAll(io.LimitReader(dlResp.Body, 8*1024*1024))
+	if err != nil {
+		return nil, "", fmt.Errorf("读取通义 TTS 音频流失败：%w", err)
+	}
+	mt := strings.TrimSpace(dlResp.Header.Get("Content-Type"))
+	if mt == "" {
+		mt = "audio/wav"
+	}
+	return audioBytes, mt, nil
+}
+
+func (c *GeminiClient) synthesizeOpenAITTS(ctx context.Context, cfg AISettings, text string) ([]byte, string, error) {
+	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if baseURL == "" {
+		baseURL = "https://api.openai.com/v1"
+	}
+	endpoint := baseURL + "/audio/speech"
+	reqBody := map[string]any{
+		"model":           "tts-1",
+		"voice":           "alloy",
+		"input":           text,
+		"response_format": "mp3",
+	}
+	payload, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, "", err
+	}
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	req.Header.Set("Authorization", "Bearer "+cfg.APIKey)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("连接 OpenAI 语音合成接口失败：%w", err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8*1024*1024))
+	if err != nil {
+		return nil, "", fmt.Errorf("读取 OpenAI 语音合成响应失败：%w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, "", fmt.Errorf("OpenAI TTS 返回错误 (%d)：%s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	mt := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	if mt == "" {
+		mt = "audio/mpeg"
+	}
+	return raw, mt, nil
 }

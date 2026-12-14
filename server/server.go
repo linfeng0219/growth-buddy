@@ -1746,6 +1746,34 @@ func (a *AppServer) handleChildAI(w http.ResponseWriter, r *http.Request, family
 		return
 	}
 
+	if m == http.MethodPost && p == "/api/child/ai/tts" {
+		body, _ := readJSONMap(r, 0)
+		text := strings.TrimSpace(mapStr(body, "text"))
+		if text == "" {
+			writeJSON(w, 400, map[string]string{"error": "请传入需要朗读的文字内容"})
+			return
+		}
+		cfg, _ := a.store.GetAISettings()
+		if !cfg.Enabled || strings.TrimSpace(cfg.APIKey) == "" {
+			writeJSON(w, 503, map[string]string{"error": ErrAINotConfigured.Error()})
+			return
+		}
+		audio, mimeType, err := a.gemini.SynthesizeChildSpeech(r.Context(), cfg, text)
+		if err != nil {
+			status := 502
+			if errors.Is(err, ErrTTSUnsupported) {
+				status = 400
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+		w.Header().Set("Content-Type", mimeType)
+		w.Header().Set("Cache-Control", "private, max-age=3600")
+		w.WriteHeader(200)
+		_, _ = w.Write(audio)
+		return
+	}
+
 	if m == http.MethodPost && p == "/api/child/ai/pet-talk" {
 		body, _ := readJSONMap(r, 0)
 		msg := strings.TrimSpace(mapStr(body, "message"))

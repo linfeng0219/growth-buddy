@@ -16,6 +16,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.growthbuddy.child.databinding.ActivityAdventureBinding
@@ -117,7 +118,13 @@ class AdventureActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         api = ApiClient(this)
-        sound = NativeSoundEngine(this)
+        sound = NativeSoundEngine(this).apply {
+            bindCloudTts(api) { msg ->
+                if (!isFinishing && !isDestroyed) {
+                    Toast.makeText(this@AdventureActivity, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
         val petStage = intent.getIntExtra(EXTRA_PET_STAGE, 0).coerceIn(0, 5)
         val petAsleep = intent.getBooleanExtra(EXTRA_PET_ASLEEP, false)
         petDisplayName = intent.getStringExtra(EXTRA_PET_NAME)?.takeIf { it.isNotBlank() } ?: "你的宠物"
@@ -152,7 +159,7 @@ class AdventureActivity : AppCompatActivity() {
         binding.btnQuizExplainSpeak.setOnClickListener {
             val txt = binding.tvQuizExplainBody.text.toString().trim()
             if (txt.isNotEmpty() && !sound.isMuted()) {
-                sound.speakDynamic(txt)
+                sound.speakWithCloudFallback(txt, allowPreset = false)
             }
         }
 
@@ -578,7 +585,7 @@ class AdventureActivity : AppCompatActivity() {
             binding.tvQuizExplainTitle.text = if (isAi) "💡 AI 小老师温柔讲解" else "💡 解题小贴士"
             binding.tvQuizExplainBody.text = finalExplain
             if (!sound.isMuted()) {
-                sound.speakDynamic(finalExplain)
+                sound.speakWithCloudFallback(finalExplain, allowPreset = false)
             }
         }
     }

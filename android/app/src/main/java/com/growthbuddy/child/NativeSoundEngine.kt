@@ -22,6 +22,7 @@ import java.util.concurrent.Executors
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
+import org.json.JSONObject
 
 /**
  * 原生低延迟、高响度音效与语音引擎：
@@ -62,6 +63,14 @@ class NativeSoundEngine(context: Context) {
     private val triedEngines = LinkedHashSet<String>()
     private var audioFocusReq: AudioFocusRequest? = null
     private var voicePlayer: MediaPlayer? = null
+    @Volatile private var lastInitStatus: Int? = null
+    @Volatile private var lastDefaultEngine: String = ""
+    @Volatile private var lastDiscoveredEngines: List<String> = emptyList()
+    private var pendingFallbackOnFail: Boolean = false
+    @Volatile var onDynamicTtsUnavailableListener: ((String) -> Unit)? = null
+    @Volatile private var cloudTtsSeq: Long = 0L
+    private var cloudApiRef: ApiClient? = null
+    private var cloudUnavailableCallback: ((String) -> Unit)? = null
 
     init {
         val attrs = AudioAttributes.Builder()
@@ -140,8 +149,11 @@ class NativeSoundEngine(context: Context) {
                     return@post
                 }
                 val installedPkgs = discoverInstalledEnginePackages(engine)
-                val curPkg = enginePackage?.takeIf { it.isNotBlank() }
-                    ?: runCatching { engine.defaultEngine.orEmpty() }.getOrDefault("")
+                val defaultPkg = runCatching { engine.defaultEngine.orEmpty() }.getOrDefault("")
+                val curPkg = enginePackage?.takeIf { it.isNotBlank() } ?: defaultPkg
+                lastInitStatus = status
+                if (defaultPkg.isNotBlank()) lastDefaultEngine = defaultPkg
+                if (installedPkgs.isNotEmpty()) lastDiscoveredEngines = installedPkgs
 
                 if (status != TextToSpeech.SUCCESS) {
                     if (curPkg.isNotBlank()) triedEngines.add(curPkg)
@@ -161,7 +173,13 @@ class NativeSoundEngine(context: Context) {
                     }
                     ttsFailedAllEngines = true
                     ttsReady = false
+                    val failedPending = pendingTtsText
+                    val notifyFallback = pendingFallbackOnFail
                     pendingTtsText = null
+                    pendingFallbackOnFail = false
+                    if (notifyFallback && !failedPending.isNullOrBlank() && !muted) {
+                        onDynamicTtsUnavailableListener?.invoke(failedPending)
+                    }
                     return@post
                 }
 
@@ -175,9 +193,13 @@ class NativeSoundEngine(context: Context) {
                 applySpeechSettings(engine)
 
                 val pending = pendingTtsText
+                val isFallbackDynamic = pendingFallbackOnFail
                 pendingTtsText = null
+                pendingFallbackOnFail = false
                 if (!muted && !pending.isNullOrBlank()) {
-                    speakTtsNow(pending, flush = true)
+                    if (!speakTtsNow(pending, flush = true) && isFallbackDynamic) {
+                        onDynamicTtsUnavailableListener?.invoke(pending)
+                    }
                 }
             }
         }
@@ -191,8 +213,10 @@ class NativeSoundEngine(context: Context) {
         }.getOrNull()
 
         if (created == null) {
+            lastInitStatus = TextToSpeech.ERROR
             if (!enginePackage.isNullOrBlank()) triedEngines.add(enginePackage)
             val installedPkgs = discoverInstalledEnginePackages(null)
+            if (installedPkgs.isNotEmpty()) lastDiscoveredEngines = installedPkgs
             val nextPkg = if (allowEngineFallback) {
                 TtsTextHelper.rankFallbackEngines(installedPkgs, triedEngines).firstOrNull()
             } else null
@@ -202,6 +226,13 @@ class NativeSoundEngine(context: Context) {
             }
             ttsFailedAllEngines = true
             ttsReady = false
+            val failedPending = pendingTtsText
+            val notifyFallback = pendingFallbackOnFail
+            pendingTtsText = null
+            pendingFallbackOnFail = false
+            if (notifyFallback && !failedPending.isNullOrBlank() && !muted) {
+                mainHandler.post { onDynamicTtsUnavailableListener?.invoke(failedPending) }
+            }
             return
         }
         holder[0] = created
@@ -280,8 +311,16 @@ class NativeSoundEngine(context: Context) {
             val cur = activeEnginePkg
             if (!cur.isNullOrBlank()) triedEngines.add(cur)
             val installedPkgs = discoverInstalledEnginePackages(tts)
+            if (installedPkgs.isNotEmpty()) lastDiscoveredEngines = installedPkgs
             val nextPkg = TtsTextHelper.rankFallbackEngines(installedPkgs, triedEngines).firstOrNull()
+            if (nextPkg == null) {
+                ttsFailedAllEngines = true
+                ttsReady = false
+                onDynamicTtsUnavailableListener?.invoke(replay)
+                return@post
+            }
             pendingTtsText = replay
+            pendingFallbackOnFail = true
             initTtsEngine(nextPkg, allowEngineFallback = true)
         }
     }
@@ -327,7 +366,9 @@ class NativeSoundEngine(context: Context) {
     fun setMuted(isMuted: Boolean) {
         muted = isMuted
         if (isMuted) {
+            cloudTtsSeq++
             pendingTtsText = null
+            pendingFallbackOnFail = false
             tts?.stop()
             stopVoicePlayer()
         }
@@ -336,6 +377,84 @@ class NativeSoundEngine(context: Context) {
     fun isMuted(): Boolean = muted
 
     fun isTtsAvailable(): Boolean = !ttsFailedAllEngines && ttsReady
+
+    fun getTtsDiagnostics(): String {
+        val def = lastDefaultEngine.ifBlank { "none" }
+        val engs = if (lastDiscoveredEngines.isEmpty()) "[]" else lastDiscoveredEngines.joinToString(",")
+        return "status=${lastInitStatus ?: -99},def=$def,engines=$engs"
+    }
+
+    /** 页面回到前台时若此前全引擎初始化失败，静默重新探测一次系统 TTS */
+    fun retryTtsIfFailed() {
+        if (released || !ttsFailedAllEngines) return
+        triedEngines.clear()
+        coldInitRetryCount = 0
+        ttsFailedAllEngines = false
+        pendingTtsText = null
+        pendingFallbackOnFail = false
+        initTtsEngine(enginePackage = null, allowEngineFallback = true)
+    }
+
+    /** 绑定服务端 /api/child/ai/tts 作为本地 TTS 不可用（如鸿蒙容器无语音包）时的自动云端语音兜底 */
+    fun bindCloudTts(api: ApiClient, onUnavailable: ((String) -> Unit)? = null) {
+        cloudApiRef = api
+        cloudUnavailableCallback = onUnavailable
+        onDynamicTtsUnavailableListener = { failedText ->
+            requestCloudTtsAndPlay(failedText)
+        }
+    }
+
+    /**
+     * 优先走系统本地 TTS（以及可选的预录固定音频）；
+     * 若本地引擎不可用或异步回调失败，自动无缝切换服务端云端语音合成并播放。
+     */
+    fun speakWithCloudFallback(
+        text: String,
+        allowPreset: Boolean = false,
+        flush: Boolean = true
+    ): Boolean {
+        if (muted || released || text.isBlank()) return false
+        if (speak(text, flush = flush, allowPreset = allowPreset)) {
+            return true
+        }
+        val clean = TtsTextHelper.sanitizeForTts(text)
+        if (clean.isBlank()) return false
+        return requestCloudTtsAndPlay(clean)
+    }
+
+    private fun requestCloudTtsAndPlay(cleanText: String): Boolean {
+        val api = cloudApiRef
+        if (muted || released || cleanText.isBlank()) return false
+        if (api == null) {
+            cloudUnavailableCallback?.invoke(
+                "未检测到可用系统中文语音引擎（${getTtsDiagnostics()}）"
+            )
+            return false
+        }
+        val seq = ++cloudTtsSeq
+        val outFile = File(appContext.cacheDir, "gb_cloud_tts_${seq}.audio")
+        api.postJsonForBinaryFile("/api/child/ai/tts", JSONObject().put("text", cleanText), outFile) { ok, errMsg ->
+            if (seq != cloudTtsSeq || released || muted) {
+                runCatching { outFile.delete() }
+                return@postJsonForBinaryFile
+            }
+            if (ok) {
+                playAudioFile(outFile) {
+                    runCatching { outFile.delete() }
+                    cloudUnavailableCallback?.invoke(
+                        "未检测到可用系统中文语音引擎，且云端音频播放失败（${getTtsDiagnostics()}）"
+                    )
+                }
+            } else {
+                runCatching { outFile.delete() }
+                val detail = errMsg?.takeIf { it.isNotBlank() } ?: "请检查后台 AI 模型配置"
+                cloudUnavailableCallback?.invoke(
+                    "未检测到可用系统中文语音引擎，且云端语音暂不可用（$detail | ${getTtsDiagnostics()}）"
+                )
+            }
+        }
+        return true
+    }
 
     fun playJumpTick() = playId(sfxJumpTick, 1.0f)
     fun playCountdown() = playId(sfxCountdown, 1.0f)
@@ -352,6 +471,7 @@ class NativeSoundEngine(context: Context) {
 
     fun speak(text: String, flush: Boolean = true, allowPreset: Boolean = true): Boolean {
         if (muted || text.isBlank() || released) return false
+        cloudTtsSeq++
         retriedUtteranceError = false
         rebindingAfterSpeakError = false
         if (allowPreset) {
@@ -366,17 +486,14 @@ class NativeSoundEngine(context: Context) {
             stopVoicePlayer()
         }
         if (ttsFailedAllEngines) {
-            // 若此前全引擎初始化失败，后台触发一次重新探测，避免用户在系统开启 TTS 后仍需重启 App
-            triedEngines.clear()
-            coldInitRetryCount = 0
-            ttsFailedAllEngines = false
-            pendingTtsText = clean
-            initTtsEngine(enginePackage = null, allowEngineFallback = true)
+            // 立即返回 false 让调用方走云端 TTS 兜底，同时后台静默重探系统引擎（不占位播报，避免与云端音频重叠）
+            retryTtsIfFailed()
             return false
         }
         if (!ttsReady || tts == null) {
-            // 冷启动或切换引擎初始化中：暂存最新一句，初始化就绪后立刻自动播报
+            // 冷启动或切换引擎初始化中：暂存最新一句，若随后系统引擎全失败则自动回调触发云端 TTS
             pendingTtsText = clean
+            pendingFallbackOnFail = true
             return true
         }
         return speakTtsNow(clean, flush)
@@ -417,6 +534,7 @@ class NativeSoundEngine(context: Context) {
                 if (!rebindingAfterSpeakError) {
                     rebindingAfterSpeakError = true
                     pendingTtsText = cleanText
+                    pendingFallbackOnFail = true
                     initTtsEngine(enginePackage = null, allowEngineFallback = true)
                     return true
                 }
@@ -491,6 +609,48 @@ class NativeSoundEngine(context: Context) {
             voicePlayer = mp
             true
         } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** 播放云端合成的本地临时音频文件（WAV / MP3） */
+    fun playAudioFile(file: File, onError: (() -> Unit)? = null): Boolean {
+        if (muted || released || !file.exists() || file.length() == 0L) {
+            onError?.invoke()
+            return false
+        }
+        return try {
+            pendingTtsText = null
+            pendingFallbackOnFail = false
+            tts?.stop()
+            stopVoicePlayer()
+            requestSpeechAudioFocus()
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                setDataSource(file.absolutePath)
+                setVolume(1.0f, 1.0f)
+                setOnCompletionListener {
+                    it.release()
+                    if (voicePlayer === it) voicePlayer = null
+                }
+                setOnErrorListener { player, _, _ ->
+                    runCatching { player.release() }
+                    if (voicePlayer === player) voicePlayer = null
+                    mainHandler.post { onError?.invoke() }
+                    true
+                }
+                prepare()
+                start()
+            }
+            voicePlayer = mp
+            true
+        } catch (_: Exception) {
+            onError?.invoke()
             false
         }
     }

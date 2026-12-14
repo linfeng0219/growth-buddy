@@ -181,6 +181,72 @@ class ApiClient(private val context: Context) {
         }
     }
 
+    /**
+     * POST JSON 到服务端，并把二进制音频响应（或错误信息）写入本地临时文件；
+     * callback(success, errorMessage)。
+     */
+    fun postJsonForBinaryFile(
+        path: String,
+        body: org.json.JSONObject,
+        destFile: java.io.File,
+        callback: (Boolean, String?) -> Unit
+    ) {
+        val baseUrl = ServerPrefs.getServerUrl(context)
+        val fullUrl = if (path.startsWith("http://") || path.startsWith("https://")) {
+            path
+        } else {
+            baseUrl + path
+        }
+        val token = ServerPrefs.getChildToken(context)
+        val payload = body.toString()
+        executor.execute {
+            var conn: HttpURLConnection? = null
+            var ok = false
+            var errMsg: String? = null
+            try {
+                conn = (URL(fullUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    connectTimeout = 8000
+                    readTimeout = 35000
+                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    if (token.isNotEmpty() && fullUrl.startsWith(baseUrl)) {
+                        setRequestProperty("Authorization", "Bearer $token")
+                    }
+                }
+                conn.outputStream.use { os ->
+                    os.write(payload.toByteArray(Charsets.UTF_8))
+                }
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    destFile.parentFile?.mkdirs()
+                    val tmp = java.io.File(destFile.parentFile, destFile.name + ".tmp")
+                    conn.inputStream.use { input ->
+                        java.io.FileOutputStream(tmp).use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                    ok = tmp.length() > 0L && tmp.renameTo(destFile)
+                    if (!ok) {
+                        errMsg = "云端语音返回空音频"
+                    }
+                } else {
+                    val rawErr = conn.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                    errMsg = try {
+                        org.json.JSONObject(rawErr).optString("error").ifBlank { "HTTP $code" }
+                    } catch (_: Exception) {
+                        "HTTP $code"
+                    }
+                }
+            } catch (e: Exception) {
+                errMsg = e.message ?: "网络请求失败"
+            } finally {
+                conn?.disconnect()
+            }
+            mainHandler.post { callback(ok, errMsg) }
+        }
+    }
+
     fun shutdown() {
         executor.shutdownNow()
     }
