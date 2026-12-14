@@ -2073,21 +2073,25 @@ func TestPerPetIndependentGrowthFromEgg(t *testing.T) {
 		t.Fatalf("expected starter pet to start at 0 xp / level 0, got %+v", pet1)
 	}
 
-	// 2. 第一只宠物成长到 225 XP（守护兽 Lv.5 + 25 富余成长值）
-	_, tRes := doJSON(t, ts, "POST", "/api/parent/tasks", parentTok, map[string]any{
-		"label": "高分突破测试",
-		"pts":   225,
-	})
-	taskID := tRes["task"].(map[string]any)["id"].(string)
-	st, ck1 := doJSON(t, ts, "POST", "/api/child/checkin", childTok, map[string]any{
-		"taskId": taskID,
-		"date":   "2026-12-14",
-	})
-	if st != 200 {
-		t.Fatalf("checkin 1 failed: %d %+v", st, ck1)
+	// 2. 第一只宠物成长到 225 XP（守护兽 Lv.5 + 25 富余成长值；单任务最高 50 分，建 5 个 45 分任务打卡）
+	var lastNewLv int
+	for i := 0; i < 5; i++ {
+		_, tRes := doJSON(t, ts, "POST", "/api/parent/tasks", parentTok, map[string]any{
+			"label": fmt.Sprintf("高分突破测试_%d", i+1),
+			"pts":   45,
+		})
+		taskID := tRes["task"].(map[string]any)["id"].(string)
+		st, ck1 := doJSON(t, ts, "POST", "/api/child/checkin", childTok, map[string]any{
+			"taskId": taskID,
+			"date":   "2026-12-14",
+		})
+		if st != 200 {
+			t.Fatalf("checkin %d failed: %d %+v", i+1, st, ck1)
+		}
+		lastNewLv = int(ck1["newLv"].(float64))
 	}
-	if int(ck1["newLv"].(float64)) != 5 {
-		t.Fatalf("expected pet 1 to reach level 5 guardian, got %+v", ck1)
+	if lastNewLv != 5 {
+		t.Fatalf("expected pet 1 to reach level 5 guardian, got %d", lastNewLv)
 	}
 
 	// 3. 领养第二个宠物蛋，切换为当前陪伴宠物，必须从 0 XP / Lv.0（一颗蛋）开始，而不是直接守护兽

@@ -3194,13 +3194,12 @@ func (s *Store) TakePolaroid(familyID, childID string, avatarIdx int, noteText, 
 	var photo map[string]any
 	var st *ChildStateDTO
 	err := s.db.WithTx(func(tx *Tx) error {
-		var xp, kidAvatarIdx int
+		var kidAvatarIdx int
 		var childName, kidAvatarData string
-		if err := tx.QueryRow("SELECT name, xp, avatar_idx, avatar_data FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
+		if err := tx.QueryRow("SELECT name, avatar_idx, avatar_data FROM children WHERE id = ? AND family_id = ?", func(r SQLiteRow) error {
 			childName = r.String(0)
-			xp = r.Int(1)
-			kidAvatarIdx = clampAvatarIdx(r.Int(2))
-			kidAvatarData = r.String(3)
+			kidAvatarIdx = clampAvatarIdx(r.Int(1))
+			kidAvatarData = r.String(2)
 			return nil
 		}, childID, familyID); err != nil {
 			return errors.New("孩子档案不存在")
