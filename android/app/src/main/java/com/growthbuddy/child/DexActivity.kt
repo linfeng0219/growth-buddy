@@ -1,5 +1,6 @@
 package com.growthbuddy.child
 
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
@@ -129,11 +130,46 @@ class DexActivity : AppCompatActivity() {
         val c = st.child
         val matureXp = 200
         val surplus = (c.xp - matureXp).coerceAtLeast(0)
-        binding.tvCouponTitle.text = if (c.xp < matureXp) {
-            "成长值：${c.xp}/$matureXp（满 200 点后，富余每 25 点可领养新宠物蛋）"
-        } else {
-            "已达成年守护阶段！富余成长值：$surplus 点（每 25 点可直兑 1 只）"
-        } + if (c.coupons > 0) " · 领养蛋 ${c.coupons} 枚" else ""
+        val immaturePet = st.pets.firstOrNull { it.xp < matureXp }
+        val couponNote = if (c.coupons > 0) " · 领养蛋 ${c.coupons} 枚" else ""
+        binding.tvCouponTitle.text = when {
+            st.pets.isEmpty() -> "尚未领养初始宠物蛋$couponNote"
+            immaturePet != null -> {
+                val lvName = GrowthMeta.LEVELS[immaturePet.level.coerceIn(0, GrowthMeta.LEVELS.lastIndex)].name
+                "🥚 「${immaturePet.petName}」成长中：${immaturePet.xp}/$matureXp（$lvName，成为守护兽后可领新蛋）" +
+                    if (c.coupons > 0) " · 暂存 ${c.coupons} 枚蛋" else ""
+            }
+            c.xp < matureXp -> "成长值：${c.xp}/$matureXp（满 200 点后，富余每 25 点可领养新宠物蛋）$couponNote"
+            else -> "已全部成熟！富余成长值：$surplus 点（每 25 点可直兑 1 只）$couponNote"
+        }
+        binding.btnMysteryEgg.apply {
+            when {
+                st.pets.isEmpty() -> {
+                    text = "🔒 请先在下方或小屋挑选首位初始宠物"
+                    isEnabled = false
+                    backgroundTintList = ColorStateList.valueOf(0xFFEDE6DA.toInt())
+                    setTextColor(0xFF8A7E6E.toInt())
+                }
+                immaturePet != null -> {
+                    text = "🔒 「${immaturePet.petName}」成熟后（${immaturePet.xp}/$matureXp）才可领新蛋"
+                    isEnabled = false
+                    backgroundTintList = ColorStateList.valueOf(0xFFEDE6DA.toInt())
+                    setTextColor(0xFF8A7E6E.toInt())
+                }
+                c.coupons > 0 || surplus >= 25 -> {
+                    text = "🥚 开一枚神秘蛋（随机孵化未拥有伙伴）"
+                    isEnabled = true
+                    backgroundTintList = ColorStateList.valueOf(0xFFE8913A.toInt())
+                    setTextColor(Color.WHITE)
+                }
+                else -> {
+                    text = "🥚 开一枚神秘蛋（富余还差 ${25 - surplus} 成长值）"
+                    isEnabled = false
+                    backgroundTintList = ColorStateList.valueOf(0xFFEDE6DA.toInt())
+                    setTextColor(0xFF8A7E6E.toInt())
+                }
+            }
+        }
         binding.dexContainer.removeAllViews()
 
         val cols = ResponsiveUi.gridColumns(this, phoneCols = 2, tabletPortCols = 3, tabletLandCols = 4)
@@ -307,6 +343,12 @@ class DexActivity : AppCompatActivity() {
                                 setBackgroundColor(0xFF2F6B4F.toInt())
                                 setTextColor(Color.WHITE)
                                 setOnClickListener { performChooseStarterFromDex(sp.id) }
+                            }
+                            immaturePet != null -> {
+                                text = "「${immaturePet.petName}」成熟后可领"
+                                isEnabled = false
+                                setBackgroundColor(0xFFEDE6DA.toInt())
+                                setTextColor(0xFF8A7E6E.toInt())
                             }
                             c.coupons > 0 -> {
                                 text = "🥚 用 1 枚蛋领养"

@@ -335,14 +335,37 @@ func TestFullThreePortalAndNativeFlows(t *testing.T) {
 	if st != 200 {
 		t.Fatalf("grant-egg failed: %d", st)
 	}
+	// While starter pet b1 is still immature (< 200 XP), even with granted egg coupons, adopting a new egg must be rejected
+	st, immatureRes := doJSON(t, ts, "POST", "/api/child/adopt", childTok, map[string]any{"speciesId": "b2", "date": "2026-11-18"})
+	if st != 400 || !strings.Contains(fmt.Sprintf("%v", immatureRes["error"]), "还未成熟") {
+		t.Fatalf("expected 400 immature rejection before pet matures, got %d %+v", st, immatureRes)
+	}
+	// Mature b1 to 200 XP (4 tasks x 50 pts)
+	for i := 0; i < 4; i++ {
+		stT, tRes := doJSON(t, ts, "POST", "/api/parent/tasks", parentTok, map[string]any{
+			"label": fmt.Sprintf("成长任务_%d", i+1),
+			"pts":   50,
+			"scope": "all",
+		})
+		if stT != 201 {
+			t.Fatalf("create growth task %d failed: %d %+v", i+1, stT, tRes)
+		}
+		stC, cRes := doJSON(t, ts, "POST", "/api/child/checkin", childTok, map[string]any{
+			"taskId": tRes["id"].(string),
+			"date":   "2026-11-18",
+		})
+		if stC != 200 {
+			t.Fatalf("checkin growth task %d failed: %d %+v", i+1, stC, cRes)
+		}
+	}
 	st, adoptRes := doJSON(t, ts, "POST", "/api/child/adopt", childTok, map[string]any{"speciesId": "b2", "date": "2026-11-18"})
 	if st != 200 {
-		t.Fatalf("adopt failed: %d", st)
+		t.Fatalf("adopt failed after pet1 matured: %d %+v", st, adoptRes)
 	}
-	// Duplicate adoption of the same species must be rejected (1 pet per species per child)
-	st, _ = doJSON(t, ts, "POST", "/api/child/adopt", childTok, map[string]any{"speciesId": "b2", "date": "2026-11-18"})
-	if st != 400 {
-		t.Fatalf("expected 400 on duplicate species adopt, got %d", st)
+	// Adopting another egg (even a different species with remaining coupon) must be rejected while b2 is immature
+	st, immature2Res := doJSON(t, ts, "POST", "/api/child/adopt", childTok, map[string]any{"speciesId": "b3", "date": "2026-11-18"})
+	if st != 400 || !strings.Contains(fmt.Sprintf("%v", immature2Res["error"]), "还未成熟") {
+		t.Fatalf("expected 400 immature rejection while b2 is egg, got %d %+v", st, immature2Res)
 	}
 	adoptedPet := adoptRes["adopted_pet"].(map[string]any)
 	adoptedPetID := adoptedPet["id"].(string)
@@ -2171,5 +2194,15 @@ func TestPerPetIndependentGrowthFromEgg(t *testing.T) {
 	}
 	if gotP2 == nil || int(gotP2["xp"].(float64)) != 15 || int(gotP2["level"].(float64)) != 1 {
 		t.Fatalf("expected pet2 to grow to 15 xp / level 1, got %+v", gotP2)
+	}
+
+	// 5. pet2 仍处于 15 XP 未成熟状态（哪怕累计成长值已有富余且家长再发蛋券），也不允许继续领取第 3 只新蛋
+	_, _ = doJSON(t, ts, "POST", "/api/parent/grant-egg", parentTok, map[string]any{"childId": childID, "amount": 1})
+	st, ad3Blocked := doJSON(t, ts, "POST", "/api/child/adopt", childTok, map[string]any{
+		"speciesId": "b3",
+		"date":      "2026-12-14",
+	})
+	if st != 400 || !strings.Contains(fmt.Sprintf("%v", ad3Blocked["error"]), "还未成熟") {
+		t.Fatalf("expected 3rd egg adoption blocked while pet2 is immature, got %d %+v", st, ad3Blocked)
 	}
 }

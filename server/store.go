@@ -2976,6 +2976,16 @@ func (s *Store) AdoptSpecies(familyID, childID, speciesID string, mystery bool, 
 		}
 		const matureXP = 200
 		const eggCost = 25
+		pets, _ := s.listChildPetsLocked(tx, familyID, childID, childName)
+		for _, p := range pets {
+			if p.XP < matureXP {
+				lvName := Levels[0].Name
+				if p.Level >= 0 && p.Level < len(Levels) {
+					lvName = Levels[p.Level].Name
+				}
+				return fmt.Errorf("当前领养的「%s」还未成熟（%s · %d/%d 成长值），培养成为守护兽后才可领取新的蛋哦", p.PetName, lvName, p.XP, matureXP)
+			}
+		}
 		surplusXP := xp - matureXP
 		useCoupon := false
 		if coupons > 0 {
@@ -2994,7 +3004,6 @@ func (s *Store) AdoptSpecies(familyID, childID, speciesID string, mystery bool, 
 		if err != nil {
 			return err
 		}
-		pets, _ := s.listChildPetsLocked(tx, familyID, childID, childName)
 		owned := make(map[string]int)
 		for _, p := range pets {
 			owned[p.SpeciesID]++

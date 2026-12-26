@@ -2069,7 +2069,10 @@ class MainActivity : AppCompatActivity() {
         val container = binding.discoverCardsContainer
         container.removeAllViews()
         val enabledIds = st.child.discoverModules.toSet()
-        val eggBadge = if (st.child.coupons > 0) "🥚 ${st.child.coupons} 枚待领养" else ""
+        val immaturePet = st.pets.firstOrNull { it.xp < 200 }
+        val eggBadge = if (st.child.coupons > 0) {
+            if (immaturePet != null) "🥚 暂存 ${st.child.coupons} 枚" else "🥚 ${st.child.coupons} 枚待领养"
+        } else ""
         val registry = listOf(
             DiscoverModuleSpec(
                 id = "focus",
