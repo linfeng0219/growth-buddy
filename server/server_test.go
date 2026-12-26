@@ -2088,6 +2088,7 @@ func TestPerPetIndependentGrowthFromEgg(t *testing.T) {
 		t.Fatalf("child login failed: %d %+v", st, kLogin)
 	}
 	childTok := kLogin["token"].(string)
+	childID := kLogin["childId"].(string)
 
 	// 1. 选第一只初始宠物（应从 Lv.0 一颗蛋开始）
 	st, s1 := doJSON(t, ts, "POST", "/api/child/starter-pet", childTok, map[string]any{
