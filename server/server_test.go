@@ -340,8 +340,8 @@ func TestFullThreePortalAndNativeFlows(t *testing.T) {
 	if st != 400 || !strings.Contains(fmt.Sprintf("%v", immatureRes["error"]), "还未成熟") {
 		t.Fatalf("expected 400 immature rejection before pet matures, got %d %+v", st, immatureRes)
 	}
-	// Mature b1 to 200 XP (4 tasks x 50 pts)
-	for i := 0; i < 4; i++ {
+	// Mature b1 to >= 200 XP (5 tasks x 50 pts so even if date gap triggers sick heal -20 XP, pet1 still reaches 200+)
+	for i := 0; i < 5; i++ {
 		stT, tRes := doJSON(t, ts, "POST", "/api/parent/tasks", parentTok, map[string]any{
 			"label": fmt.Sprintf("成长任务_%d", i+1),
 			"pts":   50,
@@ -415,7 +415,7 @@ func TestFullThreePortalAndNativeFlows(t *testing.T) {
 		t.Fatalf("admin overview failed: %d", st)
 	}
 	stats := ov["stats"].(map[string]any)
-	if int(stats["family_count"].(float64)) != 1 || int(stats["today_checkins"].(float64)) != 5 {
+	if int(stats["family_count"].(float64)) != 1 || int(stats["today_checkins"].(float64)) != 6 {
 		t.Fatalf("unexpected admin stats: %+v", stats)
 	}
 
