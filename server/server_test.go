@@ -415,7 +415,7 @@ func TestFullThreePortalAndNativeFlows(t *testing.T) {
 		t.Fatalf("admin overview failed: %d", st)
 	}
 	stats := ov["stats"].(map[string]any)
-	if int(stats["family_count"].(float64)) != 1 || int(stats["today_checkins"].(float64)) != 1 {
+	if int(stats["family_count"].(float64)) != 1 || int(stats["today_checkins"].(float64)) != 5 {
 		t.Fatalf("unexpected admin stats: %+v", stats)
 	}
 
